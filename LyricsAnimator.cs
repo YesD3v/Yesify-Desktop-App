@@ -13,7 +13,7 @@ namespace Yesify;
 
 /// <summary>
 /// Apple Music-style lyrics. While the lyrics are visible and music plays, it runs once per frame from the
-/// exact audio position: the light sweeps across each word as it's sung (sung words rise a little on word-timed
+/// exact audio position: the light sweeps across each word as it's sung (their letters float up on word-timed
 /// lines, see <see cref="LyricWordView"/>; line-timed lyrics light the whole line), and instrumental breaks
 /// show three dots that fill up and breathe.
 /// <para>Focus: the line being sung is sharp and bright; every other line is blurred and dimmed, more
@@ -244,21 +244,17 @@ public sealed class LyricsAnimator
         sweep &= line.IsWordTimed;
         var words = _rootWords ?? Words(root);
         if (_rootWords == null && words.Count > 0) _rootWords = words; // kept once its words are built
-        // Each word lights from its own timing (main line and second voice alike). The word being sung has a
-        // faint haze: it comes up as the word starts and fades out over half a second once it's done.
+        // Each word lights from its own timing (main line and second voice alike), its letters floating up as it's sung.
         foreach (var view in words)
         {
             if (view.DataContext is not LyricWord w) continue;
             if (!sweep)
             {
-                view.SetProgress(1);
+                view.SetProgress(1, floating: false);
                 continue;
             }
-            var since = (pos - w.Start).TotalSeconds;
             var length = Math.Max(0.05, Length(w).TotalSeconds);
-            var p = Math.Clamp(since / length, 0, 1);
-            var haze = since <= 0 ? 0 : since < length ? Math.Min(1, since / 0.15) : Math.Max(0, 1 - (since - length) / 0.5);
-            view.SetProgress(p, haze * haze * (3 - 2 * haze));
+            view.SetProgress(Math.Clamp((pos - w.Start).TotalSeconds / length, 0, 1), floating: true);
         }
     }
 

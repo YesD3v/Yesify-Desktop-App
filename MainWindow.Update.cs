@@ -65,7 +65,8 @@ public partial class MainWindow
         UpdateScreen.Opacity = 1;
         UpdateContent.Opacity = 1;
         ((TranslateTransform)UpdateContent.RenderTransform).BeginAnimation(TranslateTransform.YProperty, null);
-        foreach (var child in AppLayers()) { child.BeginAnimation(OpacityProperty, null); child.Opacity = 0; }
+        // Held by an (instant) animation like the real fade, so hiding the screen brings the app back the same way.
+        foreach (var child in AppLayers()) child.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.Zero));
     }
 
     private IEnumerable<UIElement> AppLayers() => Root.Children.OfType<UIElement>().Where(c => c != TitleBar);
