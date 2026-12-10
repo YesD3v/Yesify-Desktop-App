@@ -2,20 +2,16 @@
 //
 // Every pixel works out which bar it's next to from its angle around the centre, reads that bar's level
 // from a small strip texture the app updates each frame, and is lit if it falls inside the bar's rounded
-// capsule. The soft ring also draws a smooth thick line around the bars' tips, with a faint haze, by
-// reading the (already smoothed) level at its exact angle.
+// capsule.
 //
-// Two passes, as two elements (one shader model 2 pixel shader can't hold both):
 //   fxc /T ps_2_0 /E Bars /O3 /Fo AudioRingBars.ps AudioRing.fx
-//   fxc /T ps_2_0 /E Line /O3 /Fo AudioRingLine.ps AudioRing.fx
 
 sampler2D input : register(s0);   // the element itself (transparent, unused)
 sampler2D levels : register(s1);  // one row: level by angle (-0.5..0.5 turns), 16-bit split over red (high) and green (low)
 
 float4 geo : register(c0);  // width, height (px), inner radius, reach (px a full bar adds)
 float4 bar : register(c1);  // bar half width, shortest bar, bar alpha at silence, extra alpha at full
-float4 ol : register(c2);   // outline gap past the tips, line half width, line alpha, haze half width
-float4 ex : register(c3);   // haze alpha, thin circle radius (0 = none), its alpha, bar count
+float4 ex : register(c3);   // unused, thin circle radius (0 = none), its alpha, bar count
 float4 tex : register(c4);  // strip lookup: x = angle * scale + offset
 
 static const float TwoPi = 6.2831853;
@@ -53,18 +49,7 @@ float4 Bars(float2 uv : TEXCOORD) : COLOR
     float tip = geo.z + bar.y + level * geo.w;
     float u = r - clamp(r, geo.z, tip);
     float a = saturate(0.5 + bar.x - sqrt(u * u + v * v)) * (bar.z + bar.w * level);
-    // The faint thin circle inside the small ring.
+    // The faint thin circle inside the ring.
     a = saturate(a + saturate(1.1 - abs(r - ex.y)) * ex.z);
     return float4(a, a, a, a); // white, premultiplied
-}
-
-// The smooth thick line around the bars' tips, with a faint haze.
-float4 Line(float2 uv : TEXCOORD) : COLOR
-{
-    float2 p = (uv - 0.5) * geo.xy;
-    float r = length(p);
-    float edge = abs(r - (geo.z + bar.y + Level(Turns(p)) * geo.w + ol.x));
-    float haze = saturate(1 - edge / ol.w);
-    float a = saturate(saturate(0.5 + ol.y - edge) * ol.z + haze * haze * ex.x);
-    return float4(a, a, a, a);
 }

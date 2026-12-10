@@ -67,7 +67,7 @@
 
             <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
 
-            <!-- "Liquid glass" display text (Home's landing stats): white that thins toward the bottom, with a soft glow. -->
+            <!-- "Liquid glass" display text (Home's landing stats): white that thins toward the bottom. -->
             <Style x:Key="GlassText" TargetType="TextBlock">
                 <Setter Property="Foreground">
                     <Setter.Value>
@@ -78,13 +78,6 @@
                         </LinearGradientBrush>
                     </Setter.Value>
                 </Setter>
-                <Setter Property="Effect">
-                    <Setter.Value>
-                        <DropShadowEffect Color="White" ShadowDepth="0" BlurRadius="28" Opacity="0.3" RenderingBias="Performance" />
-                    </Setter.Value>
-                </Setter>
-                <!-- No cache here: an effect on a cached element is still redrawn every frame. Cache what holds
-                     the text instead (Home's landing page does), so the glow is kept in the picture. -->
             </Style>
 
             <!-- Converters -->

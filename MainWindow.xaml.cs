@@ -1272,7 +1272,7 @@ public partial class MainWindow : Window, IFrostSource
         drift.Y = Math.Min(o, h) * 0.45;
         var b = Math.Clamp((o - h * 0.2) / (h * 0.6), 0, 1);
         HomeBody.Opacity = 0.15 + 0.85 * b * b * (3 - 2 * b);
-        HomeRing.IsActive = HomeRingBig.IsActive = gone < 0.98 && WindowState != WindowState.Minimized;
+        HomeRing.IsActive = gone < 0.98 && WindowState != WindowState.Minimized;
     }
 
     /// <summary>

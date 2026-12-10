@@ -1,3 +1,4 @@
+using NAudio;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 
@@ -138,12 +139,18 @@ public sealed class AudioPlayer : IDisposable
     {
         Stop();
         _reader = opened;
-        _tap = new SpectrumTap(_reader.ToSampleProvider());
+        StartOutput();
+    }
+
+    /// <summary>Opens the audio device and starts playing <see cref="_reader"/> from where it stands.</summary>
+    private void StartOutput()
+    {
+        var reader = _reader!;
+        _tap = new SpectrumTap(reader.ToSampleProvider());
         _volumeProvider = new VolumeSampleProvider(_tap) { Volume = Curve(_volume) };
-        var reader = _reader;
         _counter = new OutputCounter(_volumeProvider, () => reader.CurrentTime);
         // Created on the UI thread, so PlaybackStopped is marshalled back to it.
-        _output = new WaveOutEvent { DesiredLatency = 200 };
+        _output = new WaveOutEvent { DesiredLatency = (int)OutputLatency.TotalMilliseconds };
         _output.PlaybackStopped += OnPlaybackStopped;
         _output.Init(_counter);
         _output.Play();
@@ -153,15 +160,86 @@ public sealed class AudioPlayer : IDisposable
     {
         // Ignore events from outputs we already replaced or stopped on purpose.
         if (!ReferenceEquals(sender, _output)) return;
-        if (e.Exception != null) PlaybackFailed?.Invoke(this, e.Exception);
+        if (e.Exception is MmException)
+        {
+            // The audio device went away mid-song (unplugged, asleep...): the song is fine, so carry on with
+            // whichever device Windows uses now. Without one (or if it keeps failing), wait paused.
+            if (Environment.TickCount64 - _reopenedAt > 2000) TryReopen();
+            else DropOutput();
+        }
+        else if (e.Exception != null) PlaybackFailed?.Invoke(this, e.Exception);
         else TrackEnded?.Invoke(this, EventArgs.Empty);
     }
 
-    public void Pause() => _output?.Pause();
-
-    public void Resume()
+    public void Pause()
     {
-        if (_output?.PlaybackState == PlaybackState.Paused) _output.Play();
+        try { _output?.Pause(); }
+        catch (MmException) { DropOutput(); } // the device is gone: nothing is playing anyway
+    }
+
+    /// <summary>
+    /// Continues a paused song. After a long pause Windows may have dropped the audio device underneath it
+    /// (the PC slept, a screen or headset with speakers turned off...), which makes resuming fail: then the
+    /// device is opened afresh. False when there's no device to play on; the song stays paused.
+    /// </summary>
+    public bool Resume()
+    {
+        if (_reader == null) return false;
+        if (_output?.PlaybackState == PlaybackState.Playing) return true;
+        if (_output?.PlaybackState == PlaybackState.Paused)
+        {
+            try
+            {
+                _output.Play();
+                return true;
+            }
+            catch (MmException) { /* reopened below */ }
+        }
+        return TryReopen();
+    }
+
+    private long _reopenedAt = long.MinValue / 2;
+
+    /// <summary>Replaces the output with a fresh one, continuing the same song at the same spot.</summary>
+    private bool TryReopen()
+    {
+        DropOutput();
+        _reopenedAt = Environment.TickCount64;
+        // What the old device had queued (about its latency) was never heard: step back over it.
+        if (_reader is { IsSeeking: false } reader)
+            reader.CurrentTime = TimeSpan.FromSeconds(Math.Max(0, (reader.CurrentTime - OutputLatency).TotalSeconds));
+        try
+        {
+            StartOutput();
+            return true;
+        }
+        catch (MmException)
+        {
+            DropOutput();
+            return false;
+        }
+    }
+
+    /// <summary>Lets go of the audio device but keeps the song, so <see cref="Resume"/> can continue it.</summary>
+    private void DropOutput()
+    {
+        var output = _output;
+        _output = null;
+        _volumeProvider = null;
+        _counter = null;
+        _tap = null;
+        if (output == null) return;
+        output.PlaybackStopped -= OnPlaybackStopped;
+        Task.Run(() => Close(output));
+    }
+
+    private static readonly TimeSpan OutputLatency = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>Stops and releases an output, whose device may already be gone.</summary>
+    private static void Close(WaveOutEvent output)
+    {
+        try { output.Stop(); } catch { /* the device is going away anyway */ }
+        try { output.Dispose(); } catch { /* same */ }
     }
 
     public void Seek(TimeSpan position)
@@ -187,12 +265,7 @@ public sealed class AudioPlayer : IDisposable
         // done off the UI thread so skipping a song never stalls the window.
         Task.Run(() =>
         {
-            try
-            {
-                output?.Stop();
-                output?.Dispose();
-            }
-            catch { /* the device is going away anyway */ }
+            if (output != null) Close(output);
             reader?.Dispose();
         });
     }
@@ -288,8 +361,7 @@ public sealed class AudioPlayer : IDisposable
         if (output != null)
         {
             output.PlaybackStopped -= OnPlaybackStopped;
-            output.Stop();
-            output.Dispose();
+            Close(output);
         }
         reader?.Dispose();
     }

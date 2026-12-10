@@ -1381,6 +1381,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         return PlayTrackAsync(_context[_order[_orderPos]]);
     }
 
+    private const string NoAudioDevice = "Windows has no speakers or headphones to play on right now.";
+
     [RelayCommand]
     private void TogglePlay()
     {
@@ -1390,7 +1392,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             else if (Tracks.Count > 0) PlayAll();
             return;
         }
-        if (_player.IsPlaying) _player.Pause(); else _player.Resume();
+        if (_player.IsPlaying) _player.Pause();
+        else if (_player.Resume()) { if (StatusText == NoAudioDevice) StatusText = ""; }
+        else StatusText = NoAudioDevice;
         IsPlaying = _player.IsPlaying;
         ScheduleSessionSave(); // remember where we paused
     }

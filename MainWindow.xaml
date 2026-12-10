@@ -573,8 +573,6 @@
                             </Grid.RenderTransform>
                             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24,0,24,48">
                                 <Grid Width="340" Height="340" HorizontalAlignment="Center">
-                                    <!-- the big, soft one behind everything: spills past this box (negative margin, no clip) -->
-                                    <local:AudioRing x:Name="HomeRingBig" Soft="True" InnerRadius="215" Margin="-330" Opacity="0.42" />
                                     <local:AudioRing x:Name="HomeRing" InnerRadius="88" PulseElement="{Binding ElementName=HeroDisc}" />
                                     <!-- Cached here, with the shadow on the grid inside: the shadow is then part of the cached
                                          picture. (An effect on the cached element itself is redrawn every frame the ring moves.) -->
@@ -595,7 +593,7 @@
                                         </Grid>
                                     </Grid>
                                 </Grid>
-                                <!-- the numbers, kept as one picture with their glow baked in (the ring moves behind them) -->
+                                <!-- the numbers, kept as one picture (the ring moves behind them) -->
                                 <StackPanel>
                                 <StackPanel.CacheMode>
                                     <BitmapCache EnableClearType="False" RenderAtScale="2" />
