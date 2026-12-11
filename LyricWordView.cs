@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System.Globalization;
 using System.Windows;
 using System.Windows.Documents;
@@ -10,7 +13,7 @@ namespace Yesify;
 /// <summary>
 /// One sung word of the lyrics. The light sweeps across the word as it's sung (a soft-edged gradient driven
 /// by <see cref="SetProgress"/>); the word itself stays still: no lift, no glow.
-/// <para>Letters are filled with a faint top-to-bottom gradient (the "liquid glass" look); the line it sits
+/// <para>Letters are filled with a faint top-to-bottom gradient (flat, in the Halftone look); the line it sits
 /// in adds the blur (every line but the one being sung), see <see cref="LyricsAnimator"/>.</para>
 /// </summary>
 public sealed class LyricWordView : FrameworkElement
@@ -42,8 +45,17 @@ public sealed class LyricWordView : FrameworkElement
     private static readonly Brush Unsynced = Glass(0xD8, 0xB8);
     private static readonly Brush BackUnsynced = Glass(0x96, 0x7C);
 
+    private static readonly Brush FlatUnlit = Still(Color.FromArgb(0x5C, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush FlatBackUnlit = Still(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush FlatUnsynced = Still(Color.FromArgb(0xD8, 0xFF, 0xFF, 0xFF));
+    private static readonly Brush FlatBackUnsynced = Still(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF));
+    private static SolidColorBrush _accent = Still(Colors.White);
+
     private LyricWord? _word;
     private FormattedText? _text;
+    // The word as drawn, lit and unlit, kept only while the light is moving across it: drawing text lays it out
+    // again every time, which every frame added up to most of what the lyrics cost.
+    private (Drawing Drawing, Brush Brush)? _unlitDrawn, _litDrawn;
     private double _sungWidth = -1;
     private double _progress;
     private bool _fading;
@@ -73,6 +85,7 @@ public sealed class LyricWordView : FrameworkElement
     {
         _text = null;
         _sungWidth = -1;
+        _unlitDrawn = _litDrawn = null;
     }
 
     /// <summary>The word is lit as far as <paramref name="progress"/> (0 = not yet sung, 1 = done).</summary>
@@ -131,22 +144,34 @@ public sealed class LyricWordView : FrameworkElement
         var back = _word.IsBackground;
         var text = Text;
 
+        // Halftone: flat letters, sung in the accent color.
+        var flat = Theme.IsHalftone;
+        if (flat && _accent.Color != Theme.Accent) _accent = Still(Theme.Accent);
+
         if (_word.End == TimeSpan.Zero) // unsynced lyrics: plain, nothing to follow
         {
-            DrawWith(dc, text, back ? BackUnsynced : Unsynced);
+            DrawWith(dc, text, flat ? back ? FlatBackUnsynced : FlatUnsynced : back ? BackUnsynced : Unsynced);
             return;
         }
 
         var lit = Lit;
-        Brush litBrush = back ? BackLitGlass : LitGlass, unlitBrush = back ? BackUnlitGlass : UnlitGlass;
-        DrawWith(dc, text, unlitBrush);
+        Brush litBrush = flat ? _accent : back ? BackLitGlass : LitGlass;
+        Brush unlitBrush = flat ? back ? FlatBackUnlit : FlatUnlit : back ? BackUnlitGlass : UnlitGlass;
+        var moving = _progress is > 0 and < 1 || lit < 1;
+        if (!moving) _unlitDrawn = _litDrawn = null;
+        if (moving) dc.DrawDrawing(Drawn(ref _unlitDrawn, text, unlitBrush));
+        else DrawWith(dc, text, unlitBrush);
         if (_progress <= 0 || lit <= 0.001) return;
 
         var width = SungWidth;
         var front = _progress * (1 + Feather); // the light's leading edge, 0 → 1 + feather across the word
         var litUpTo = front - Feather;          // fully lit left of this
         dc.PushOpacity(lit);
-        if (litUpTo >= 1) DrawWith(dc, text, litBrush);
+        if (litUpTo >= 1)
+        {
+            if (moving) dc.DrawDrawing(Drawn(ref _litDrawn, text, litBrush));
+            else DrawWith(dc, text, litBrush);
+        }
         else
         {
             // The edge is over the word: the lit fill shows through a horizontal fade.
@@ -159,10 +184,20 @@ public sealed class LyricWordView : FrameworkElement
             };
             sweep.Freeze();
             dc.PushOpacityMask(sweep);
-            DrawWith(dc, text, litBrush);
+            dc.DrawDrawing(Drawn(ref _litDrawn, text, litBrush));
             dc.Pop();
         }
         dc.Pop();
+    }
+
+    private static Drawing Drawn(ref (Drawing Drawing, Brush Brush)? kept, FormattedText text, Brush brush)
+    {
+        if (kept is { } have && ReferenceEquals(have.Brush, brush)) return have.Drawing;
+        var group = new DrawingGroup();
+        using (var dc = group.Open()) DrawWith(dc, text, brush);
+        group.Freeze();
+        kept = (group, brush);
+        return group;
     }
 
     private static void DrawWith(DrawingContext dc, FormattedText text, Brush brush)
@@ -175,6 +210,13 @@ public sealed class LyricWordView : FrameworkElement
     private static Brush Glass(byte top, byte bottom) => Frozen(new LinearGradientBrush(
         [new GradientStop(Color.FromArgb(top, 0xFF, 0xFF, 0xFF), 0), new GradientStop(Color.FromArgb((byte)((top + bottom) / 2), 0xFF, 0xFF, 0xFF), 0.55),
          new GradientStop(Color.FromArgb(bottom, 0xFF, 0xFF, 0xFF), 1)], new Point(0, 0), new Point(0, 1)));
+
+    private static SolidColorBrush Still(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
 
     private static Brush Frozen(Brush b)
     {

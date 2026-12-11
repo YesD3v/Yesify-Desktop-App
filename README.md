@@ -29,8 +29,8 @@ No account, no Premium, no ads, no skip limits, no telemetry, no obfuscated code
 - **Cinema**: the whole window becomes the song, with a big cover, the title and controls, and huge
   lyrics that fade into the background (Esc to leave). Skipping cross-fades the cover and brings the new
   song's lyrics in once they're ready.
-- **Home's landing page**: how many songs and hours you've listened to, around a ring that moves with the
-  music playing. Scroll (one notch) and it fades away into your mixes and picks.
+- **Two looks**: liquid glass, or Halftone (near black, one accent color that follows the cover or that you
+  pick on a color wheel). Home opens with My Mix and the playing cover drawn as dots that move with the music.
 - **Not Interested**: right-click a song, or a mix, album, playlist or artist on Home, and it's kept out of
   Home's recommendations (reset it in Settings).
 - **Background settings**: the album cover or your own colors (with presets), tint, brightness, and an
@@ -157,3 +157,21 @@ in `%LOCALAPPDATA%\Yesify\cache`.
 
 Note: streaming audio from YouTube outside YouTube's own apps goes against YouTube's Terms of Service.
 If YouTube changes something and playback breaks, update the YoutubeExplode package first.
+
+## License
+
+Copyright (C) 2026 YesD3v.
+
+Yesify is free software under the **GNU General Public License, version 3 only** ([LICENSE](LICENSE)), with
+additional terms that [NOTICE.md](NOTICE.md) spells out. It comes with **no warranty**.
+
+You may use, change and share it. If you share it, or anything built from it, you must:
+
+- share the complete source code under this same license;
+- keep the copyright notices and credit YesD3v;
+- say what you changed, and give it **another name and icon**: "Yesify" and its logo aren't part of the license.
+
+The libraries Yesify uses are credited in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+
+Yesify isn't affiliated with Spotify, YouTube, Google, Discord or any other company, and hosts no music,
+lyrics or artwork. You're responsible for how you use it.

@@ -1,4 +1,7 @@
-﻿using System.ComponentModel;
+﻿// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -53,9 +56,8 @@ public partial class MainWindow : Window, IFrostSource
         System.ComponentModel.DependencyPropertyDescriptor.FromProperty(Border.BackgroundProperty, typeof(Border))
             .AddValueChanged(CinemaCover, (_, _) => CrossfadeCinemaCover());
 
-        StateChanged += (_, _) => { UpdateMaximizedState(); RepaintAll(); UpdateBackdropMotion(); UpdateHomeHero(); _lyrics.Refresh(); _cinemaLyrics.Refresh(); };
-        AudioRing.Source = vm.ReadSpectrum;
-        MainContent.PreviewMouseWheel += HomeSnap_PreviewMouseWheel;
+        StateChanged += (_, _) => { UpdateMaximizedState(); RepaintAll(); UpdateBackdropMotion(); UpdateHomeWave(); _lyrics.Refresh(); _cinemaLyrics.Refresh(); };
+        HalftoneWave.Source = vm.ReadSpectrum;
         Activated += (_, _) => RepaintAll();
         InitIdle();
         InitUpdate();
@@ -78,6 +80,8 @@ public partial class MainWindow : Window, IFrostSource
         LibraryList.SizeChanged += (_, _) => RebuildLibraryRows(force: false);
         Vm.BackdropSettingsChanged += ApplyBackdropSettings;
         ApplyBackdropSettings();
+        Theme.Changed += OnThemeChanged;
+        ApplyLook();
         SetUpTaskbarButtons();
         UpdateVirtualization();
         UpdateRightPanel();
@@ -126,6 +130,7 @@ public partial class MainWindow : Window, IFrostSource
         Vm.SearchOnline.CollectionChanged -= OnSongCountChanged;
         Vm.LibraryItems.CollectionChanged -= OnLibraryItemsChanged;
         Vm.BackdropSettingsChanged -= ApplyBackdropSettings;
+        Theme.Changed -= OnThemeChanged;
         Microsoft.Win32.SystemEvents.SessionSwitch -= OnSystemWake;
         Microsoft.Win32.SystemEvents.PowerModeChanged -= OnSystemWake;
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnSystemWake;
@@ -291,6 +296,9 @@ public partial class MainWindow : Window, IFrostSource
 
     // ---------------------------------------------------------------- glass backdrop
 
+    /// <summary>How long a new song's colors take to come in (at once on the sleep screen).</summary>
+    private Duration SongFade => new(TimeSpan.FromMilliseconds(_idle ? 0 : 800));
+
     /// <summary>Cross-fades to the new artwork and tints the window with its colors.</summary>
     private async Task UpdateBackdropAsync()
     {
@@ -301,13 +309,15 @@ public partial class MainWindow : Window, IFrostSource
         var backdrop = await CoverColors.GetBackdropAsync(url);
         if (url != _backdropUrl) return; // a newer change won
 
-        var duration = new Duration(TimeSpan.FromMilliseconds(800));
+        var duration = SongFade;
         var (show, hide) = _backdropOnA ? (BackB, BackA) : (BackA, BackB);
         _backdropOnA = !_backdropOnA;
         show.Source = backdrop.Image;
         show.BeginAnimation(OpacityProperty, new DoubleAnimation(1, duration));
         hide.BeginAnimation(OpacityProperty, new DoubleAnimation(0, duration));
 
+        _washCover = backdrop.Image;
+        UpdateWash();
         _coverTint = (backdrop.A, backdrop.B, backdrop.C);
         if (Vm.BackdropMode != "color") AnimateTint(backdrop.A, backdrop.B, backdrop.C, duration);
     }
@@ -345,6 +355,63 @@ public partial class MainWindow : Window, IFrostSource
         UpdateBackdropMotion();
     }
 
+    // ---------------------------------------------------------------- the look (Settings, Appearance)
+
+    private static readonly Brush FrameBrush = MakeFrameBrush();
+    private ImageSource? _washCover;
+    private bool _washOnA;
+    private (ImageSource? Cover, Color Accent) _washShown;
+
+    private static Brush MakeFrameBrush()
+    {
+        var b = new SolidColorBrush(Color.FromRgb(0x05, 0x06, 0x05));
+        b.Freeze();
+        return b;
+    }
+
+    private void OnThemeChanged()
+    {
+        // The wash is made of both the cover and the accent, which arrive one right after the other.
+        Dispatcher.BeginInvoke(ApplyLook, DispatcherPriority.Background);
+    }
+
+    /// <summary>What the theme's colors alone can't do: Halftone's black frame over the backdrop, and the wash.</summary>
+    private void ApplyLook()
+    {
+        // (Cinema, the sleep screen and the update screen take the frame away: they show HalftoneBack's wash.)
+        Root.Background = Theme.IsHalftone ? FrameBrush : null;
+        Wash.Visibility = HalftoneBack.Visibility = Theme.IsHalftone ? Visibility.Visible : Visibility.Collapsed;
+        // Nothing of the glass backdrop shows under Halftone's: don't have it drawn.
+        foreach (var layer in new UIElement[] { BackImages, TintLayer, DimLayer, DarkLayer })
+            layer.Visibility = Theme.IsHalftone ? Visibility.Collapsed : Visibility.Visible;
+        UpdateWash();
+        UpdateBackdropMotion();
+        _lyrics.Repaint();
+        _cinemaLyrics.Repaint();
+    }
+
+    private void UpdateWash()
+    {
+        if (!Theme.IsHalftone)
+        {
+            _washShown = default;
+            WashA.Background = WashB.Background = BackWashA.Background = BackWashB.Background = null;
+            return;
+        }
+        if (_washShown == (_washCover, Theme.Accent) && (WashA.Background ?? WashB.Background) != null) return;
+        _washShown = (_washCover, Theme.Accent);
+        var (show, hide) = _washOnA ? (WashB, WashA) : (WashA, WashB);
+        _washOnA = !_washOnA;
+        var brush = new ImageBrush(CoverColors.Wash(_washCover, Theme.Accent)) { Stretch = Stretch.Fill };
+        RenderOptions.SetBitmapScalingMode(brush, BitmapScalingMode.HighQuality);
+        brush.Freeze();
+        var (showBack, hideBack) = show == WashA ? (BackWashA, BackWashB) : (BackWashB, BackWashA);
+        show.Background = showBack.Background = brush;
+        var duration = SongFade;
+        foreach (var el in new[] { show, showBack }) el.BeginAnimation(OpacityProperty, new DoubleAnimation(1, duration));
+        foreach (var el in new[] { hide, hideBack }) el.BeginAnimation(OpacityProperty, new DoubleAnimation(0, duration));
+    }
+
     private bool _motionOn;
     private double _motionFps;
 
@@ -354,7 +421,8 @@ public partial class MainWindow : Window, IFrostSource
     /// </summary>
     private void UpdateBackdropMotion()
     {
-        var on = Vm.BackdropMotion && IsVisible && WindowState != WindowState.Minimized && !_idle;
+        var on = Vm.BackdropMotion && IsVisible && WindowState != WindowState.Minimized && !_idle
+                 && !Theme.IsHalftone; // its own backdrop covers it
         var fps = Vm.BackdropMotionFps;
         if (on == _motionOn && (!on || fps == _motionFps)) return;
         _motionOn = on;
@@ -1218,6 +1286,8 @@ public partial class MainWindow : Window, IFrostSource
             Cinema.RenderTransform = zoom = new ScaleTransform(1, 1);
         Cinema.RenderTransformOrigin = new Point(0.5, 0.5);
 
+        UpdateBackdropMotion();
+        if (on) WakeFromIdle(); // opened some other way (a hotkey) while asleep
         ShowCinemaChrome(true); // buttons start visible, then fade once the mouse rests
         if (!on) SetFullscreen(false);
         if (on)
@@ -1249,71 +1319,15 @@ public partial class MainWindow : Window, IFrostSource
         }
     }
 
-    // ---------------------------------------------------------------- Home's landing page
+    // ---------------------------------------------------------------- Home's visualizer
 
-    private bool _homeSnapping;
+    private void HomeScroller_ScrollChanged(object sender, ScrollChangedEventArgs e) => UpdateHomeWave();
 
-    private void HomeScroller_ScrollChanged(object sender, ScrollChangedEventArgs e) => UpdateHomeHero();
-
-    /// <summary>
-    /// As Home scrolls, the landing page drifts up more slowly than the page (parallax), shrinks a little
-    /// and fades away; the page below fades in. The ring stops once it's out of sight.
-    /// </summary>
-    private void UpdateHomeHero()
+    /// <summary>The dots on Home stop once they're scrolled out of sight.</summary>
+    private void UpdateHomeWave()
     {
-        var h = HomeHero.ActualHeight;
-        if (h <= 0) return;
-        var o = HomeScroller.VerticalOffset;
-        var t = Math.Clamp(o / (h * 0.7), 0, 1);
-        var gone = t * t * (3 - 2 * t);
-        HomeHero.Opacity = 1 - gone;
-        if (HomeHero.RenderTransform is not TranslateTransform { IsFrozen: false } drift)
-            HomeHero.RenderTransform = drift = new TranslateTransform();
-        drift.Y = Math.Min(o, h) * 0.45;
-        var b = Math.Clamp((o - h * 0.2) / (h * 0.6), 0, 1);
-        HomeBody.Opacity = 0.15 + 0.85 * b * b * (3 - 2 * b);
-        HomeRing.IsActive = gone < 0.98 && WindowState != WindowState.Minimized;
-    }
-
-    /// <summary>
-    /// Between the landing page and the page below, one wheel notch glides all the way: down from the
-    /// landing, or back up from the top of the page.
-    /// </summary>
-    private void HomeSnap_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        if (!Vm.IsHomeView || e.OriginalSource is not DependencyObject src || !HomeScroller.IsAncestorOf(src)) return;
-        var h = HomeHero.ActualHeight;
-        var o = HomeScroller.VerticalOffset;
-        if (_homeSnapping)
-        {
-            e.Handled = true;
-            return;
-        }
-        if (e.Delta < 0 && o < h - 2) SnapHome(h);
-        else if (e.Delta > 0 && o > 0.5 && o <= h + 2) SnapHome(0);
-        else return;
-        e.Handled = true;
-    }
-
-    private void HeroHint_Click(object sender, RoutedEventArgs e) => SnapHome(HomeHero.ActualHeight);
-
-    private void SnapHome(double target)
-    {
-        target = Math.Clamp(target, 0, HomeScroller.ScrollableHeight);
-        SmoothScroll.Halt(HomeScroller);
-        _homeSnapping = true;
-        var glide = new DoubleAnimation(HomeScroller.VerticalOffset, target, TimeSpan.FromMilliseconds(720))
-        {
-            EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseInOut },
-        };
-        glide.Completed += (_, _) =>
-        {
-            // Hand the view back to the wheel where it ended.
-            ScrollAnimator.SetOffset(HomeScroller, target);
-            HomeScroller.BeginAnimation(ScrollAnimator.OffsetProperty, null);
-            _homeSnapping = false;
-        };
-        HomeScroller.BeginAnimation(ScrollAnimator.OffsetProperty, glide);
+        Wave.IsActive = HomeScroller.VerticalOffset < HomeHero.Height && WindowState != WindowState.Minimized;
+        IdleDots.IsActive = WindowState != WindowState.Minimized;
     }
 
     // ---------------------------------------------------------------- cinema: changing songs
@@ -1555,6 +1569,13 @@ public partial class MainWindow : Window, IFrostSource
     private void SettingsBackdrop_MouseDown(object sender, MouseButtonEventArgs e) => Vm.CloseSettingsCommand.Execute(null);
 
     private void SettingsCard_MouseDown(object sender, MouseButtonEventArgs e) => e.Handled = true; // clicks inside don't close
+
+    /// <summary>Settings, About: the license, or the libraries' notices.</summary>
+    private void Legal_Click(object sender, RoutedEventArgs e)
+    {
+        try { Legal.Open((sender as FrameworkElement)?.Tag as string ?? "license"); }
+        catch (Exception ex) { Vm.StatusText = $"Couldn't open that: {ex.Message}"; }
+    }
 
     // ---------------------------------------------------------------- window chrome
 

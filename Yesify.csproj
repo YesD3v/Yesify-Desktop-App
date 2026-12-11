@@ -8,13 +8,18 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <ApplicationIcon>yesify.ico</ApplicationIcon>
+    <Product>Yesify</Product>
+    <Company>YesD3v</Company>
+    <Copyright>Copyright (C) 2026 YesD3v. GNU GPL version 3, no warranty.</Copyright>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <!-- Keep the .NET runtime lean: Yesify spends most of its life playing audio in the tray. -->
   <PropertyGroup>
-    <!-- No background GC thread or its extra heap reservations. -->
-    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- Full collections happen alongside everything else: no pauses to drop a frame, and they come round
+         often enough that dead memory doesn't pile up (blocking ones were so rare that it did). -->
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- Skip profile-guided JIT instrumentation and runtime event tracing. -->
     <TieredPGO>false</TieredPGO>
     <EventSourceSupport>false</EventSourceSupport>
@@ -28,8 +33,15 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Home's visualizer, drawn by the graphics card: compiled from Shaders/AudioRing.fx (see the commands there). -->
+    <!-- Home's visualizer, drawn by the graphics card: compiled from Shaders/HalftoneWave.fx (see the commands there). -->
     <Resource Include="Shaders\*.ps" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Yesify ships as one exe, so its license and the libraries' come inside it (Settings, About: see Legal.cs). -->
+    <EmbeddedResource Include="LICENSE" LogicalName="LICENSE" />
+    <EmbeddedResource Include="NOTICE.md" LogicalName="NOTICE" />
+    <EmbeddedResource Include="THIRD-PARTY-NOTICES.txt" LogicalName="THIRD-PARTY-NOTICES" />
   </ItemGroup>
 
   <!-- For the updater (Services/Updater.cs): the git commit a build comes from, and for builds from source

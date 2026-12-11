@@ -1,4 +1,7 @@
-﻿using System.Globalization;
+﻿// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Globalization;
 using System.Windows;
 using System.Windows.Documents;
 using System.Windows.Media;

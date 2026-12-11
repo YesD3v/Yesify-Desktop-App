@@ -1,4 +1,7 @@
-﻿using System.IO;
+﻿// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
 using System.Text.Json;
 using Yesify.Models;
 
@@ -37,8 +40,15 @@ public sealed class Settings
     public string BackdropColor2 { get; set; } = "#0E0B22";
     public bool BackdropMotion { get; set; }
     public double BackdropMotionFps { get; set; } = 30;
+    // Look (Settings → Appearance): "glass" (liquid glass) or "halftone"; halftone's accent color comes from
+    // the playing cover ("cover") or is picked ("theme").
+    public string Look { get; set; } = "glass";
+    public string LookColorMode { get; set; } = "cover";
+    public string LookColor { get; set; } = "#DFF5CB";
     // Idle screen: seconds without using Yesify before it rests on the "Z z z" screen; 0 = never.
     public int IdleSeconds { get; set; } = 180;
+    // What it shows: "clock", "cover" (the playing song) or "dots" (the visualizer).
+    public string IdleStyle { get; set; } = "clock";
 }
 
 /// <summary>Small JSON files under %APPDATA%\Yesify, written atomically so a crash can't corrupt them.</summary>
@@ -56,7 +66,7 @@ public static class Storage
         ? Path.Combine(Override, "local")
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Yesify");
 
-    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions Options = new();
 
     /// <summary>
     /// Writes a file on a background thread, in the order asked. For the big files that are saved while
@@ -89,7 +99,11 @@ public static class Storage
         try
         {
             if (File.Exists(path))
-                return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) ?? new T();
+            {
+                // Read and parsed bit by bit: some of these files are megabytes.
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
+                return JsonSerializer.Deserialize<T>(file, Options) ?? new T();
+            }
         }
         catch
         {
@@ -104,7 +118,8 @@ public static class Storage
         Directory.CreateDirectory(AppDataDir);
         var path = Path.Combine(AppDataDir, name);
         var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(value, Options));
+        using (var file = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024))
+            JsonSerializer.Serialize(file, value, Options);
         File.Move(tmp, path, overwrite: true);
     }
 }

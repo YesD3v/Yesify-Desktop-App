@@ -1,4 +1,7 @@
-﻿using System.Runtime;
+﻿// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
@@ -19,6 +22,8 @@ public partial class App : Application
 {
     private Mutex? _singleInstance;
     private MainViewModel? _vm;
+    private LookController? _look;
+    private MemoryCare? _memory;
     private MediaSession? _media;
     private DiscordPresence? _discord;
     private TrayIcon? _tray;
@@ -77,7 +82,7 @@ public partial class App : Application
         }
 
         _vm = new MainViewModel();
-        Theme.Apply(Resources);
+        _look = new LookController(_vm, Resources);
         _vm.MiniPlayerRequested += ShowMiniPlayer;
         _vm.FullPlayerRequested += ShowMainWindow;
         _tray = new TrayIcon { IsPlaying = () => _vm.IsAudioPlaying };
@@ -101,6 +106,7 @@ public partial class App : Application
         if (!trayOnly) ShowMainWindow();
         else AfterWindowClosed(); // same background mode as after closing the window
         StartMaintenance();
+        _memory = new MemoryCare(_vm, () => (Window?)_window ?? _mini);
 
         // A newer Yesify on GitHub? Checked once per launch; the update screen offers it.
         _vm.RestartForUpdateRequested += ExitApp;
@@ -125,6 +131,7 @@ public partial class App : Application
 
         if (_window == null)
         {
+            if (_look != null) _look.Active = true;
             _window = new MainWindow(_vm);
             _window.Closed += (_, _) => OnMainWindowClosed();
             _window.Show();
@@ -142,6 +149,7 @@ public partial class App : Application
 
         if (_mini == null)
         {
+            if (_look != null) _look.Active = true;
             _mini = new MiniPlayerWindow(_vm);
             _mini.Closed += (_, _) => OnMiniPlayerClosed();
             _mini.Show();
@@ -187,8 +195,8 @@ public partial class App : Application
     /// <summary>
     /// Most of what Yesify touches is needed only once (starting up, loading a view) and would otherwise
     /// stay counted against it. Every 15 s with no window open, trim once a minute (song changes and
-    /// downloads touch new memory). Anything needed again comes back from RAM cheaply. Memory is left alone
-    /// while a window is open, since its animations would just touch the pages again.
+    /// downloads touch new memory). Anything needed again comes back from RAM cheaply. While a window is open,
+    /// <see cref="MemoryCare"/> picks the moments.
     /// </summary>
     private void StartMaintenance()
     {
@@ -211,7 +219,12 @@ public partial class App : Application
     }
 
     /// <summary>UI refresh only runs while some window shows it.</summary>
-    private void UpdateUiVisible() => _vm?.SetUiVisible(_window != null || _mini != null);
+    private void UpdateUiVisible()
+    {
+        var open = _window != null || _mini != null;
+        if (_look != null) _look.Active = open;
+        _vm?.SetUiVisible(open);
+    }
 
     private void UpdateTooltip()
     {

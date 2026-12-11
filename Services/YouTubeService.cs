@@ -1,4 +1,7 @@
-﻿using System.Collections.Concurrent;
+﻿// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Http;
 using System.Text;
@@ -419,7 +422,8 @@ public sealed partial class YouTubeService
         req.Headers.Add("Origin", "https://music.youtube.com");
         using var resp = await _http.SendAsync(req, ct);
         resp.EnsureSuccessStatusCode();
-        var json = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct));
+        await using var answer = await resp.Content.ReadAsStreamAsync(ct);
+        var json = await JsonNode.ParseAsync(answer, cancellationToken: ct);
 
         var results = new List<MusicSong>();
         foreach (var item in FindAll(json, "musicResponsiveListItemRenderer"))

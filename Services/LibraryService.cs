@@ -1,4 +1,7 @@
-﻿using System.IO;
+﻿// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
 using Yesify.Models;
 
 namespace Yesify.Services;

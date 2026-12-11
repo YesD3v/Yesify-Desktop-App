@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -28,9 +31,9 @@ public sealed partial class MainViewModel
     /// <summary>An artist's full song list ("See all songs").</summary>
     [ObservableProperty] private string? _viewAllSongsId;
 
-    /// <summary>The open artist's Mix (radio).</summary>
+    /// <summary>The open page is an artist's: it has a Mix.</summary>
     [ObservableProperty] private bool _hasViewRadio;
-    private (string? VideoId, string? PlaylistId) _viewRadio;
+    private MusicPage? _viewArtist;
 
     [ObservableProperty] private bool _isExploreView;
 
@@ -41,7 +44,7 @@ public sealed partial class MainViewModel
         ViewSongsTitle = "";
         ViewAllSongsId = null;
         HasViewRadio = false;
-        _viewRadio = default;
+        _viewArtist = null;
         IsExploreView = false;
     }
 
@@ -97,8 +100,8 @@ public sealed partial class MainViewModel
             ViewDescription = page.Description;
             ViewSongsTitle = page.Songs.Count > 0 ? page.SongsTitle : "";
             ViewAllSongsId = page.AllSongsId;
-            _viewRadio = (page.RadioVideoId, page.RadioPlaylistId);
             HasViewRadio = page.RadioPlaylistId != null || page.RadioVideoId != null;
+            _viewArtist = HasViewRadio ? page : null;
             // The first rows come with the page; the rest (below the fold) are added once it has faded in,
             // one per idle moment, so building them never makes the entrance or scrolling stutter.
             var rows = page.Sections.Select(Trim).ToList();
@@ -141,11 +144,17 @@ public sealed partial class MainViewModel
     public Task OpenMusicAlbumAsync(string browseId) =>
         OpenMusicPageAsync("album:" + browseId, ct => _music.AlbumAsync(browseId, ct));
 
-    public Task OpenMusicPlaylistAsync(string browseId, string? title = null) =>
+    /// <param name="cover">The cover its tile shows, if Yesify drew it (the playlist's own page may not say it's a chart).</param>
+    public Task OpenMusicPlaylistAsync(string browseId, string? title = null, string? cover = null) =>
         OpenMusicPageAsync("playlist:" + browseId, async ct =>
         {
             var page = await _music.PlaylistAsync(browseId, ct);
             if (title != null) page.Title = title;
+            if (cover != null && MixCovers.IsOwn(cover))
+            {
+                page.ImageUrl = cover;
+                if (page.Collection is { } c) page.Collection = new PlaylistInfo { Id = c.Id, Name = c.Name, Owner = c.Owner, Kind = c.Kind, ImageUrl = cover };
+            }
             return page;
         });
 
@@ -263,28 +272,77 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private async Task StartViewRadio()
     {
-        if (!HasViewRadio) return;
-        var name = ViewTitle;
-        StatusText = $"Starting {name} Mix…";
-        try { PlayRadio(await _music.RadioAsync(_viewRadio.VideoId, _viewRadio.PlaylistId, CancellationToken.None), $"Playing {name} Mix."); }
-        catch (Exception ex) { StatusText = $"Couldn't start the Mix: {ex.Message}"; }
+        if (_viewArtist is { } artist) await PlayArtistMixAsync(artist.Title, () => Task.FromResult(artist));
     }
 
     /// <summary>An artist's Mix straight from a tile.</summary>
-    public async Task StartArtistRadioAsync(string channelId, string name)
+    public Task StartArtistRadioAsync(string channelId, string name) =>
+        PlayArtistMixAsync(name, () => _music.ArtistAsync(channelId, CancellationToken.None, fans: false));
+
+    private async Task PlayArtistMixAsync(string name, Func<Task<MusicPage>> load)
     {
-        StatusText = $"Starting {name} Mix…";
+        StatusText = $"Making {name} Mix…";
         try
         {
-            var page = await _music.ArtistAsync(channelId, CancellationToken.None);
-            if (page.RadioPlaylistId == null && page.RadioVideoId == null && page.Songs.Count > 0)
-            {
-                await StartRadio(page.Songs[0]);
-                return;
-            }
-            PlayRadio(await _music.RadioAsync(page.RadioVideoId, page.RadioPlaylistId, CancellationToken.None), $"Playing {name} Mix.");
+            var songs = await ArtistMixAsync(await load(), CancellationToken.None);
+            if (songs.Count == 0) StatusText = $"Couldn't find enough songs for {name} Mix.";
+            else PlayRadio(songs, $"Playing {name} Mix.");
         }
-        catch (Exception ex) { StatusText = $"Couldn't start the Mix: {ex.Message}"; }
+        catch (Exception ex) { StatusText = $"Couldn't make the Mix: {ex.Message}"; }
+    }
+
+    /// <summary>
+    /// Yesify's own artist mix (not YouTube Music's): two songs by the artist, their biggest and the ones you
+    /// like more often up front, then one by a similar artist, and so on. Different every time, and without
+    /// what you said you're not interested in.
+    /// </summary>
+    private async Task<List<Track>> ArtistMixAsync(MusicPage artist, CancellationToken ct)
+    {
+        async Task<List<Track>> Quietly(Func<Task<List<Track>>> load)
+        {
+            try { return await load(); }
+            catch (OperationCanceledException) { throw; }
+            catch { return []; }
+        }
+
+        var similar = artist.Sections.SelectMany(s => s.Items)
+            .Where(i => i.Kind == HomeItemKind.MusicArtist && i.Id != null && !_notInterested.Has(i))
+            .DistinctBy(i => i.Id).Take(8).ToList();
+        var ownTask = artist.AllSongsId is { } all
+            ? Quietly(async () => (await _music.PlaylistAsync(all, ct, max: 100)).Songs)
+            : Task.FromResult(new List<Track>());
+        var othersTask = Task.WhenAll(similar.Select(a => Quietly(async () => (await _music.ArtistAsync(a.Id!, ct, fans: false)).Songs)));
+        await Task.WhenAll(ownTask, othersTask);
+
+        // Popular first, shaken up a little, liked songs given a push.
+        double Score(Track t, int rank, double falloff) =>
+            (_liked.Contains(t) ? 1.6 : 1) / (1 + falloff * rank) * (0.6 + 0.8 * Random.Shared.NextDouble());
+        var own = artist.Songs.Concat(ownTask.Result).Select((t, rank) => (t, s: Score(t, rank, 0.05)))
+            .OrderByDescending(x => x.s).Select(x => x.t).ToList();
+        var others = othersTask.Result.SelectMany((songs, nearness) => songs.Take(5).Select((t, rank) => (t, s: Score(t, rank + nearness, 0.12))))
+            .OrderByDescending(x => x.s).Select(x => x.t).ToList();
+
+        var mix = new List<Track>();
+        var taken = new HashSet<string>();
+        bool Add(Queue<Track> from)
+        {
+            while (from.TryDequeue(out var t))
+            {
+                if (_notInterested.Has(t) || !taken.Add(NotInterestedService.TitleKey(t.Title, t.Artist))) continue;
+                mix.Add(t);
+                return true;
+            }
+            return false;
+        }
+        Queue<Track> ours = new(own), theirs = new(others);
+        while (mix.Count < 90)
+        {
+            var added = Add(ours);
+            added |= Add(ours);
+            added |= Add(theirs);
+            if (!added) break;
+        }
+        return mix;
     }
 
     private void PlayRadio(List<Track> songs, string status)

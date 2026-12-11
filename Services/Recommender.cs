@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using Yesify.Models;
 
 namespace Yesify.Services;
@@ -15,6 +18,9 @@ public sealed class HomeItem
     public string Description { get; init; } = "";
     public List<Track>? Tracks { get; set; }
     public int Index { get; init; }
+
+    /// <summary>A mix: the letters on its cover ("MIX|1", "ON\nREPEAT"; see <see cref="MixCovers"/>).</summary>
+    public string CoverText { get; init; } = "";
 
     /// <summary>YouTube Music page parameters (genres need them).</summary>
     public string? Params { get; init; }
@@ -39,6 +45,10 @@ public sealed class HomeSection
 
 public sealed class HomeData
 {
+    /// <summary>Goes up when Home gains something a saved one doesn't have (so it's built again).</summary>
+    public const int CurrentVersion = 1;
+
+    public int Version { get; init; }
     public DateTime BuiltUtc { get; init; }
     public List<HomeSection> Sections { get; init; } = [];
 }
@@ -86,6 +96,7 @@ public sealed class Recommender(SpotifyArtistService spotify)
     public async Task<HomeData> BuildAsync(IReadOnlyList<ListenEvent> history, IReadOnlyList<Track> liked, IReadOnlyList<Track> library,
                                            int seed, CancellationToken ct, NotInterestedService.Data? notInterested = null)
     {
+        using var artists = await spotify.UseAsync();
         var taste = MeasureTaste(history, liked, library, notInterested ?? new());
         var rng = new Random(seed);
         var sections = new List<HomeSection>();
@@ -108,7 +119,6 @@ public sealed class Recommender(SpotifyArtistService spotify)
             await Task.WhenAll(frontier.Select(id => spotify.GetArtistAsync(id, ct)));
         }
         if (seeds.Count > 0) scores = Walk(seeds, rng);
-        spotify.Save();
 
         var seedIds = seeds.Select(s => s.Id).ToHashSet();
         var newArtists = scores
@@ -117,7 +127,7 @@ public sealed class Recommender(SpotifyArtistService spotify)
             .Select(s => (Page: spotify.Cached(s.Key)!, Score: s.Value))
             .ToList();
 
-        // ---- Made for you: a discovery mix, then Daily Mixes around your top artists
+        // ---- Your Mixes: a discovery mix, then Daily Mixes around your top artists
         var madeForYou = new List<HomeItem>();
         var discover = DiscoverSongs(newArtists, taste, rng, 30);
         if (discover.Count > 0)
@@ -131,11 +141,12 @@ public sealed class Recommender(SpotifyArtistService spotify)
                 ImageUrl = discover.Select(t => t.ImageUrl).FirstOrDefault(u => u != null),
                 Tracks = discover,
                 Id = "discover",
+                CoverText = "DISCOVER",
             });
         }
         madeForYou.AddRange(DailyMixes(seeds, scores, taste, rng));
         if (madeForYou.Count > 0)
-            sections.Add(new HomeSection { Title = "Made for you", Subtitle = "Mixes built from what you play", Items = madeForYou });
+            sections.Add(new HomeSection { Title = "Your Mixes", Subtitle = "Built from what you play, new every day", Items = madeForYou });
 
         // ---- Recommended songs: the top of the discovery list, playable straight from Home
         if (discover.Count > 0)
@@ -148,6 +159,11 @@ public sealed class Recommender(SpotifyArtistService spotify)
                 Items = picks.Select((t, i) => TrackItem(t, picks, i)).ToList(),
             });
         }
+
+        // ---- More mixes: what you can't stop playing, what you haven't played in a while, and one per top artist
+        var more = MoreMixes(history, liked, library, seeds, taste, rng);
+        if (more.Count > 0)
+            sections.Add(new HomeSection { Title = "More mixes for you", Subtitle = "Made by Yesify around your favourites", Items = more });
 
         // ---- New releases from your artists (this year and last)
         var year = DateTime.Now.Year;
@@ -197,7 +213,7 @@ public sealed class Recommender(SpotifyArtistService spotify)
                                          || i.Kind == HomeItemKind.Artist && taste.Not.Artists.Contains(i.Title)
                                          || i.Kind == HomeItemKind.Track && i.Tracks != null && i.Index < i.Tracks.Count && taste.Rejected(i.Tracks[i.Index]));
         sections.RemoveAll(s => s.Items.Count == 0);
-        return new HomeData { BuiltUtc = DateTime.UtcNow, Sections = sections };
+        return new HomeData { BuiltUtc = DateTime.UtcNow, Version = HomeData.CurrentVersion, Sections = sections };
     }
 
     // ================================================================ taste
@@ -401,9 +417,85 @@ public sealed class Recommender(SpotifyArtistService spotify)
                 ImageUrl = group[0].ImageUrl,
                 Tracks = Spread(songs),
                 Id = $"daily-{mixes.Count + 1}",
+                CoverText = $"MIX|{mixes.Count + 1}",
             });
         }
         return mixes;
+    }
+
+    /// <summary>On Repeat (last month's most played), Rewind (favourites you haven't played in a month), and a mix per top artist.</summary>
+    private List<HomeItem> MoreMixes(IReadOnlyList<ListenEvent> history, IReadOnlyList<Track> liked, IReadOnlyList<Track> library,
+                                     List<ArtistRef> seeds, Taste taste, Random rng)
+    {
+        const int size = 30, least = 8;
+        var mixes = new List<HomeItem>();
+        // Your own copies of songs know their length and album; the history only has the basics.
+        var yours = liked.Concat(library).GroupBy(t => t.Key).ToDictionary(g => g.Key, g => g.First());
+        Track From(ListenEvent e) => yours.GetValueOrDefault(e.Key)
+            ?? new Track { Title = e.Title, Artist = e.Artist, SpotifyId = e.SpotifyId, ImageUrl = e.ImageUrl };
+        string Names(IEnumerable<Track> songs) => JoinNames(songs.Select(t => PrimaryArtist(t.Artist)).Distinct(StringComparer.OrdinalIgnoreCase).Take(3));
+        var month = DateTime.UtcNow.AddDays(-30);
+
+        void Add(string id, string title, string cover, string subtitle, string description, List<Track> songs, string? image = null)
+        {
+            if (songs.Count < least) return;
+            mixes.Add(new HomeItem
+            {
+                Kind = HomeItemKind.Mix,
+                Id = id,
+                Title = title,
+                Subtitle = subtitle,
+                Description = description,
+                ImageUrl = image ?? songs.Select(t => t.ImageUrl).FirstOrDefault(u => u != null),
+                Tracks = songs,
+                CoverText = cover,
+            });
+        }
+
+        var recent = history.Where(e => e.AtUtc >= month).ToList();
+        var repeat = recent.Where(e => e.Fraction >= 0.5 || e.Seconds >= 90)
+            .GroupBy(e => e.Key).Where(g => g.Count() >= 2).OrderByDescending(g => g.Count())
+            .Select(g => From(g.First())).Where(t => !taste.Rejected(t))
+            .DistinctBy(t => TitleKey(t.Title, t.Artist)).Take(size).ToList();
+        Add("on-repeat", "On Repeat", "ON\nREPEAT", Names(repeat), "The songs you've played the most this past month, your number one first.", repeat);
+
+        var heard = recent.Select(e => TitleKey(e.Title, e.Artist)).ToHashSet();
+        var rewind = liked.Concat(history.Where(e => e.AtUtc < month && e.Fraction >= 0.8).Select(From))
+            .DistinctBy(t => TitleKey(t.Title, t.Artist))
+            .Where(t => !heard.Contains(TitleKey(t.Title, t.Artist)) && !taste.Rejected(t))
+            .OrderBy(_ => rng.Next()).Take(size).ToList();
+        Add("rewind", "Rewind", "REWIND", Names(rewind), "Songs you love that you haven't played in over a month.", Spread(rewind));
+
+        foreach (var seed in seeds.Take(6))
+        {
+            var page = spotify.Cached(seed.Id)!;
+            var known = taste.TrackInfo.Values
+                .Where(t => SplitArtists(t.Artist).Contains(page.Name, StringComparer.OrdinalIgnoreCase) && !taste.Rejected(t))
+                .Select(t => (Track: yours.GetValueOrDefault(t.Key) ?? t, Score: taste.Tracks.GetValueOrDefault(t.Key) + 0.2))
+                .Where(x => x.Score > 0).OrderByDescending(x => x.Score * Jitter(rng)).Select(x => x.Track).Take(12).ToList();
+            var popular = page.TopTracks.Select(t => t.ToTrack()).Where(t => !taste.KnownTracks.Contains(t.Key) && !taste.Rejected(t)).Take(8).ToList();
+            var similar = page.Related.Take(8).Where(r => !taste.Not.Artists.Contains(r.Name))
+                .SelectMany(r => spotify.Cached(r.Id)?.TopTracks.Take(2).Select((t, rank) => (Track: t.ToTrack(), Score: Popularity(rank) * Jitter(rng))) ?? [])
+                .Where(x => !taste.Rejected(x.Track)).OrderByDescending(x => x.Score).Select(x => x.Track).Take(12).ToList();
+            var songs = Interleave(Interleave(known, popular, 2, 1).ToList(), similar, 2, 1)
+                .DistinctBy(t => TitleKey(t.Title, t.Artist)).Take(size).ToList();
+            var others = page.Related.Take(2).Select(r => r.Name).ToList();
+            Add("artist-" + page.Id, $"{page.Name} Mix", CoverLines(page.Name),
+                others.Count > 0 ? $"With {string.Join(", ", others)} and more" : "Their songs, and some like them",
+                $"{page.Name}: the songs you know, the ones you might not, and artists their fans listen to.", Spread(songs), page.ImageUrl);
+        }
+        return mixes;
+    }
+
+    /// <summary>An artist's name as the letters on a mix cover: long names on two lines, broken near the middle.</summary>
+    private static string CoverLines(string name)
+    {
+        name = name.ToUpperInvariant().Replace("|", "");
+        if (name.Length <= 7) return name;
+        var breaks = Enumerable.Range(1, name.Length - 2).Where(i => name[i] == ' ').ToList();
+        if (breaks.Count == 0) return name;
+        var at = breaks.MinBy(i => Math.Abs(i - name.Length / 2));
+        return name[..at] + "\n" + name[(at + 1)..];
     }
 
     // ================================================================ helpers

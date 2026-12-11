@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -21,7 +24,7 @@ public interface IFrostSource
 /// </summary>
 public static class Frost
 {
-    /// <summary>Set by the theme (always on since the glass look is the only one).</summary>
+    /// <summary>Set by the theme: on in liquid glass; Halftone's pop-ups are solid.</summary>
     public static bool IsGlass { get; set; }
 
     private const double BlurRadius = 36;

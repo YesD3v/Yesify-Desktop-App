@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System.IO;
 using System.Net.Http;
 using System.Windows.Media;
@@ -13,27 +16,41 @@ public static class CoverColors
 {
     public static readonly (Color A, Color B) Fallback = (Color.FromRgb(0x26, 0x26, 0x2C), Color.FromRgb(0x14, 0x14, 0x18));
 
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(10) };
     private static readonly Dictionary<string, (Color, Color)> Cache = new();
     private static readonly Dictionary<string, Backdrop> BackdropCache = new();
 
     /// <summary>For the glass background: a tiny decode of the artwork (stretched, it reads as a blur) plus vivid colors.</summary>
-    public sealed record Backdrop(ImageSource? Image, Color A, Color B, Color C);
+    /// <param name="Main">The cover's main color (null: black and white, or no cover).</param>
+    /// <param name="Grey">The cover's brightness, small and contrast stretched, for the Halftone look's dots.</param>
+    public sealed record Backdrop(ImageSource? Image, Color A, Color B, Color C, Color? Main = null, BitmapSource? Grey = null);
 
     public static async Task<Backdrop> GetBackdropAsync(string? url)
     {
         if (string.IsNullOrEmpty(url)) return new Backdrop(null, Fallback.A, Fallback.B, Fallback.B);
+        Task<Backdrop> making;
         lock (BackdropCache)
+        {
             if (BackdropCache.TryGetValue(url, out var hit)) return hit;
+            // The window, the theme and the visualizer all ask for a new song's: worked out once for all of them.
+            if (!BackdropMaking.TryGetValue(url, out making!)) BackdropMaking[url] = making = MakeBackdropAsync(url);
+        }
+        try { return await making; }
+        finally { lock (BackdropCache) BackdropMaking.Remove(url); }
+    }
 
+    private static readonly Dictionary<string, Task<Backdrop>> BackdropMaking = new();
+
+    private static async Task<Backdrop> MakeBackdropAsync(string url)
+    {
         try
         {
-            var bytes = await Http.GetByteArrayAsync(url);
+            var bytes = await ReadAsync(url);
             var result = await Task.Run(() =>
             {
                 var (pixels, w, h) = Decode(bytes, 48);
                 var (a, b, all) = Average(pixels, w, h);
-                return new Backdrop(BlurredImage(bytes, 64), Tune(a, vivid: true), Tune(b, vivid: true), Tune(all, vivid: true));
+                return new Backdrop(BlurredImage(bytes, 64), Tune(a, vivid: true), Tune(b, vivid: true), Tune(all, vivid: true),
+                                    MainColor(pixels, w, h), GreyImage(bytes, 64));
             });
             lock (BackdropCache)
             {
@@ -56,7 +73,7 @@ public static class CoverColors
 
         try
         {
-            var bytes = await Http.GetByteArrayAsync(url);
+            var bytes = await ReadAsync(url);
             var colors = await Task.Run(() => Extract(bytes));
             lock (Cache)
             {
@@ -71,6 +88,9 @@ public static class CoverColors
         }
     }
 
+    /// <summary>A cover's bytes: from the web, or a file (mix covers, playlists' own covers).</summary>
+    private static Task<byte[]> ReadAsync(string url) => AsyncImage.BytesAsync(url);
+
     private static (Color, Color) Extract(byte[] bytes)
     {
         var (px, w, h) = Decode(bytes, 24);
@@ -78,17 +98,7 @@ public static class CoverColors
         return (Tune(a, vivid: false), Tune(b, vivid: false));
     }
 
-    private static BitmapImage DecodeImage(byte[] bytes, int width)
-    {
-        var img = new BitmapImage();
-        img.BeginInit();
-        img.StreamSource = new MemoryStream(bytes);
-        img.DecodePixelWidth = width;
-        img.CacheOption = BitmapCacheOption.OnLoad;
-        img.EndInit();
-        img.Freeze(); // usable from the UI thread
-        return img;
-    }
+    private static BitmapSource DecodeImage(byte[] bytes, int width) => AsyncImage.Decode(new MemoryStream(bytes), width);
 
     /// <summary>
     /// The backdrop picture, blurred here once (a tiny image, so it's instant). It used to be blurred live by
@@ -130,7 +140,132 @@ public static class CoverColors
         }
     }
 
-    private static (byte[] Pixels, int W, int H) Decode(byte[] bytes, int width)
+    /// <summary>
+    /// The color a cover is mostly about: the range of hues with the most vivid pixels, averaged. (The plain
+    /// average of a red and blue cover would be a purple that isn't in it.) Null when it's black and white.
+    /// </summary>
+    internal static Color? MainColor(byte[] px, int w, int h)
+    {
+        const int n = 36; // 10 degrees each
+        var bins = new double[n, 4]; // r, g, b, weight
+        for (var i = 0; i + 3 < w * h * 4; i += 4)
+        {
+            double b = px[i], g = px[i + 1], r = px[i + 2];
+            var chroma = (Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b))) / 255;
+            if (chroma < 0.12) continue;
+            RgbToHsl(r / 255, g / 255, b / 255, out var hue, out _, out _);
+            var k = Math.Min(n - 1, (int)(hue * n));
+            var weight = chroma * chroma;
+            bins[k, 0] += r * weight; bins[k, 1] += g * weight; bins[k, 2] += b * weight; bins[k, 3] += weight;
+        }
+        double At(int k, int c) => bins[(k + n) % n, c];
+        double Around(int k, int c) => At(k - 1, c) + At(k, c) + At(k + 1, c);
+        var best = Enumerable.Range(0, n).MaxBy(k => Around(k, 3));
+        var total = Around(best, 3);
+        if (total / Math.Max(1, w * h) < 0.003) return null;
+        return Color.FromRgb((byte)(Around(best, 0) / total), (byte)(Around(best, 1) / total), (byte)(Around(best, 2) / total));
+    }
+
+    /// <summary>Spreads brightnesses (0..1) over the whole range, ignoring the few darkest and brightest. False (unchanged) for one flat color.</summary>
+    internal static bool StretchContrast(double[] lum)
+    {
+        var sorted = lum.Order().ToArray();
+        double lo = sorted[(int)(sorted.Length * 0.03)], hi = sorted[(int)(sorted.Length * 0.97)];
+        if (hi - lo < 0.05) return false;
+        for (var i = 0; i < lum.Length; i++) lum[i] = Math.Clamp((lum[i] - lo) / (hi - lo), 0, 1);
+        return true;
+    }
+
+    private static BitmapSource? GreyImage(byte[] bytes, int width)
+    {
+        var (px, w, h) = Decode(bytes, width);
+        var lum = new double[w * h];
+        for (var i = 0; i < lum.Length; i++) lum[i] = (0.114 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.299 * px[i * 4 + 2]) / 255;
+        return StretchContrast(lum) ? Grey(lum, w, h) : null;
+    }
+
+    private static BitmapSource Grey(double[] lum, int w, int h)
+    {
+        var px = new byte[w * h * 4];
+        for (var i = 0; i < lum.Length; i++)
+        {
+            px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = (byte)(lum[i] * 255);
+            px[i * 4 + 3] = 255;
+        }
+        var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, px, w * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    /// <summary>Stands in for a cover's brightness when there's none: a soft glow in the middle.</summary>
+    internal static BitmapSource Glow { get; } = Grey(Enumerable.Range(0, 32 * 32).Select(i =>
+    {
+        double x = (i % 32 + 0.5) / 16 - 1, y = (i / 32 + 0.5) / 16 - 1;
+        return Math.Clamp(0.9 - 0.8 * Math.Sqrt(x * x + y * y), 0, 1);
+    }).ToArray(), 32, 32);
+
+    /// <summary>
+    /// The Halftone look's wash behind a page: the (blurred) cover in one color, fading out down the page.
+    /// </summary>
+    internal static BitmapSource Wash(ImageSource? blurred, Color accent)
+    {
+        const int n = 64;
+        var lum = new double[n * n];
+        var picture = false;
+        if (blurred is BitmapSource { PixelWidth: > 0 } source)
+        {
+            var bgra = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+            int w = bgra.PixelWidth, h = bgra.PixelHeight;
+            var from = new byte[w * h * 4];
+            bgra.CopyPixels(from, w * 4, 0);
+            for (var i = 0; i < lum.Length; i++)
+            {
+                var k = (i / n * h / n * w + i % n * w / n) * 4;
+                lum[i] = (0.114 * from[k] + 0.587 * from[k + 1] + 0.299 * from[k + 2]) / 255;
+            }
+            picture = StretchContrast(lum);
+        }
+        for (var i = 0; i < lum.Length; i++)
+        {
+            // Always some light from the top right, so a black (or no) cover doesn't leave the page black.
+            double x = (double)(i % n) / n - 0.72, y = (double)(i / n) / n - 0.12;
+            var glow = Math.Clamp(1 - 1.5 * Math.Sqrt(x * x + y * y), 0, 1);
+            lum[i] = picture ? 0.75 * lum[i] + 0.25 * glow : 0.8 * glow;
+        }
+        // An accent is light; darkened as it is, it goes grey. So the wash is the accent's hue, deeper.
+        var (hue, sat, _) = ToHsl(accent);
+        sat = accent.R == accent.G && accent.G == accent.B ? 0 : Math.Clamp(sat * 0.4, 0, 0.42);
+        var px = new byte[n * n * 4];
+        for (var i = 0; i < lum.Length; i++)
+        {
+            var down = (double)(i / n) / (n - 1);
+            var fade = 1 - Math.Clamp((down - 0.04) / 0.62, 0, 1);
+            fade = fade * fade * (3 - 2 * fade);
+            var c = FromHsl(hue, sat, 0.05 + 0.33 * lum[i]);
+            px[i * 4] = c.B;
+            px[i * 4 + 1] = c.G;
+            px[i * 4 + 2] = c.R;
+            px[i * 4 + 3] = (byte)(fade * 225);
+        }
+        var bmp = BitmapSource.Create(n, n, 96, 96, PixelFormats.Bgra32, null, px, n * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    /// <summary>Hue in degrees, saturation and lightness 0..1.</summary>
+    internal static (double H, double S, double L) ToHsl(Color c)
+    {
+        RgbToHsl(c.R / 255.0, c.G / 255.0, c.B / 255.0, out var h, out var s, out var l);
+        return (h * 360, s, l);
+    }
+
+    internal static Color FromHsl(double hue, double s, double l)
+    {
+        HslToRgb(hue / 360, s, l, out var r, out var g, out var b);
+        return Color.FromRgb((byte)Math.Round(r * 255), (byte)Math.Round(g * 255), (byte)Math.Round(b * 255));
+    }
+
+    internal static (byte[] Pixels, int W, int H) Decode(byte[] bytes, int width)
     {
         var bgra = new FormatConvertedBitmap(DecodeImage(bytes, width), PixelFormats.Bgra32, null, 0);
         int w = bgra.PixelWidth, h = bgra.PixelHeight;

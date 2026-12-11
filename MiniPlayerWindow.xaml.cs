@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -53,6 +56,7 @@ public partial class MiniPlayerWindow : Window, IFrostSource
         // Clicking another app shouldn't push it behind anything: re-pin it above all windows.
         Deactivated += (_, _) => PinOnTop();
         _vm.PropertyChanged += OnVmPropertyChanged;
+        Theme.Changed += OnThemeChanged;
         WatchTrack(_vm.CurrentTrack);
     }
 
@@ -136,10 +140,13 @@ public partial class MiniPlayerWindow : Window, IFrostSource
         if (e.PropertyName == nameof(Track.ImageUrl)) _ = UpdateColorsAsync(_colorTrack);
     }
 
+    private void OnThemeChanged() => _ = UpdateColorsAsync(_colorTrack);
+
     private async Task UpdateColorsAsync(Track? track)
     {
         var (a, b) = await CoverColors.GetAsync(track?.ImageUrl);
         if (track != _colorTrack) return; // a newer song won the race
+        if (Theme.IsHalftone) (a, b) = (Theme.Mix(Theme.Accent, Colors.Black, 0.78), Color.FromRgb(0x07, 0x08, 0x07));
         var duration = TimeSpan.FromMilliseconds(700);
         StopA.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(a, duration));
         StopB.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(b, duration));
@@ -194,6 +201,7 @@ public partial class MiniPlayerWindow : Window, IFrostSource
     protected override void OnClosed(EventArgs e)
     {
         _vm.PropertyChanged -= OnVmPropertyChanged;
+        Theme.Changed -= OnThemeChanged;
         if (_colorTrack != null) _colorTrack.PropertyChanged -= OnTrackPropertyChanged;
         DataContext = null;
         base.OnClosed(e);

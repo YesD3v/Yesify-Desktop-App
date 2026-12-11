@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System.Windows;
 using System.Windows.Controls;
 
@@ -9,7 +12,16 @@ namespace Yesify;
 /// </summary>
 public sealed class OneRowPanel : Panel
 {
+    /// <summary>Tiles past the last one that fits whose pictures are loaded anyway, so widening the window never catches one empty.</summary>
+    private const int Ready = 2;
+
     public OneRowPanel() => ClipToBounds = true;
+
+    protected override void OnVisualChildrenChanged(DependencyObject? added, DependencyObject? removed)
+    {
+        if (added != null) AsyncImage.SetHold(added, true); // until it's known to fit (the arrange below, this same pass)
+        base.OnVisualChildrenChanged(added, removed);
+    }
 
     protected override Size MeasureOverride(Size available)
     {
@@ -27,6 +39,7 @@ public sealed class OneRowPanel : Panel
     {
         double x = 0;
         var full = false;
+        var past = 0;
         foreach (UIElement child in InternalChildren)
         {
             var w = child.DesiredSize.Width;
@@ -39,7 +52,9 @@ public sealed class OneRowPanel : Panel
             {
                 full = true;
                 child.Arrange(new Rect(final.Width + 10_000, 0, w, final.Height)); // clipped away
+                past++;
             }
+            AsyncImage.SetHold(child, past > Ready);
         }
         return final;
     }

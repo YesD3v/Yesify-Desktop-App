@@ -1,4 +1,6 @@
-﻿<Application x:Class="Yesify.App"
+﻿<!-- SPDX-FileCopyrightText: 2026 YesD3v
+     SPDX-License-Identifier: GPL-3.0-only -->
+<Application x:Class="Yesify.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:Yesify"
@@ -60,6 +62,14 @@
             <SolidColorBrush x:Key="PanelBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="GlassChipBrush" Color="#17FFFFFF" />
             <SolidColorBrush x:Key="PlayerBarBrush" Color="#5906070C" />
+            <SolidColorBrush x:Key="CardBrush" Color="#17FFFFFF" />
+            <SolidColorBrush x:Key="CardBorderBrush" Color="Transparent" />
+            <SolidColorBrush x:Key="TooltipBrush" Color="#F21A1A20" />
+            <SolidColorBrush x:Key="TooltipBorderBrush" Color="#33FFFFFF" />
+            <SolidColorBrush x:Key="IdleShadeBrush" Color="#8C000000" />
+            <SolidColorBrush x:Key="LoadingRingBrush" Color="White" />
+            <!-- Headings are set wide. -->
+            <ScaleTransform x:Key="HeadingStretch" ScaleX="1.16" ScaleY="1" />
             <LinearGradientBrush x:Key="MainPanelBrush" StartPoint="0,0" EndPoint="0,1">
                 <GradientStop Color="#FF26262C" Offset="0" />
                 <GradientStop Color="#FF141418" Offset="0.45" />
@@ -67,15 +77,103 @@
 
             <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
 
-            <!-- "Liquid glass" display text (Home's landing stats): white that thins toward the bottom. -->
-            <Style x:Key="GlassText" TargetType="TextBlock">
-                <Setter Property="Foreground">
+            <!-- A page's title -->
+            <Style x:Key="PageTitle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="38" />
+                <Setter Property="FontWeight" Value="Bold" />
+                <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI" />
+                <Setter Property="LayoutTransform" Value="{StaticResource HeadingStretch}" />
+                <Setter Property="TextOptions.TextFormattingMode" Value="Ideal" />
+                <Setter Property="HorizontalAlignment" Value="Left" />
+            </Style>
+            <!-- Over a group of settings -->
+            <Style x:Key="SettingsHeading" TargetType="TextBlock" BasedOn="{StaticResource PageTitle}">
+                <Setter Property="FontSize" Value="21" />
+                <Setter Property="Margin" Value="2,34,0,14" />
+            </Style>
+            <Style x:Key="SettingsCard" TargetType="Border">
+                <Setter Property="CornerRadius" Value="16" />
+                <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Padding" Value="0,4" />
+            </Style>
+            <Style x:Key="RowLine" TargetType="Border">
+                <Setter Property="Height" Value="1" />
+                <Setter Property="Margin" Value="68,0,20,0" />
+                <Setter Property="Background" Value="{DynamicResource DividerBrush}" />
+            </Style>
+            <Style x:Key="SliderValue" TargetType="TextBlock">
+                <Setter Property="Width" Value="70" />
+                <Setter Property="FontSize" Value="13.5" />
+                <Setter Property="FontWeight" Value="Bold" />
+                <Setter Property="TextAlignment" Value="Right" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <!-- A few choices side by side: the track, and one choice (Tag=True is the picked one). -->
+            <Style x:Key="Segments" TargetType="Border">
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="Padding" Value="3" />
+                <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
+            </Style>
+            <Style x:Key="SegmentButton" TargetType="Button">
+                <Setter Property="Foreground" Value="{DynamicResource SubtleTextBrush}" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Height" Value="30" />
+                <Setter Property="Padding" Value="14,0" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="Template">
                     <Setter.Value>
-                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                            <GradientStop Color="#FFFFFFFF" Offset="0" />
-                            <GradientStop Color="#F0FFFFFF" Offset="0.5" />
-                            <GradientStop Color="#B8FFFFFF" Offset="1" />
-                        </LinearGradientBrush>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" Background="Transparent" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                </Trigger>
+                                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentBrush}" />
+                                    <Setter Property="Foreground" Value="#FF0A0A0E" />
+                                </DataTrigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- Settings: a look to pick, with a little picture of it. Tag=True is the one in use. -->
+            <Style x:Key="LookCard" TargetType="Button">
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="FontWeight" Value="Bold" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <StackPanel>
+                                <Border x:Name="Edge" CornerRadius="18" BorderThickness="2" BorderBrush="Transparent" Padding="3" Background="Transparent">
+                                    <Border Height="138" CornerRadius="14" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1">
+                                        <ContentPresenter ContentTemplate="{TemplateBinding ContentTemplate}" />
+                                    </Border>
+                                </Border>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="8,9,0,0">
+                                    <Ellipse x:Name="Dot" Width="8" Height="8" Margin="0,1,8,0" Fill="{DynamicResource AccentBrush}" VerticalAlignment="Center" Visibility="Collapsed" />
+                                    <TextBlock Text="{TemplateBinding Content}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </StackPanel>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource HoverBrush}" />
+                                </Trigger>
+                                <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
+                                    <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                    <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
                     </Setter.Value>
                 </Setter>
             </Style>
@@ -103,6 +201,7 @@
             </DataTemplate>
             <local:GlyphTemplateSelector x:Key="IconGlyphSelector" Glyph="{StaticResource IconGlyph}" />
             <local:EqualsConverter x:Key="Equals" />
+            <local:EqualsToVisibilityConverter x:Key="EqualsVis" />
             <local:PresetBrushConverter x:Key="PresetBrush" />
             <local:VolumeGlyphConverter x:Key="VolumeGlyph" />
 
@@ -189,6 +288,9 @@
                                     <Border.Background>
                                         <SolidColorBrush Color="#33FFFFFF" />
                                     </Border.Background>
+                                    <Grid>
+                                    <!-- the "on" color fades in over the track -->
+                                    <Border x:Name="On" CornerRadius="12" Margin="-1" Background="{DynamicResource AccentBrush}" Opacity="0" />
                                     <Ellipse x:Name="Knob" Width="18" Height="18" HorizontalAlignment="Left" Margin="2,0,0,0" RenderTransformOrigin="0.5,0.5">
                                         <Ellipse.Fill>
                                             <SolidColorBrush Color="#FFFFFFFF" />
@@ -200,6 +302,7 @@
                                             </TransformGroup>
                                         </Ellipse.RenderTransform>
                                     </Ellipse>
+                                    </Grid>
                                 </Border>
                             </Grid>
                             <ControlTemplate.Triggers>
@@ -213,8 +316,7 @@
                                                         <CubicEase EasingMode="EaseOut" />
                                                     </DoubleAnimation.EasingFunction>
                                                 </DoubleAnimation>
-                                                <ColorAnimation Storyboard.TargetName="Track" Storyboard.TargetProperty="(Border.Background).(SolidColorBrush.Color)"
-                                                                To="#F2FFFFFF" Duration="0:0:0.22" />
+                                                <DoubleAnimation Storyboard.TargetName="On" Storyboard.TargetProperty="Opacity" To="0.95" Duration="0:0:0.22" />
                                                 <ColorAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(Shape.Fill).(SolidColorBrush.Color)"
                                                                 To="#FF101016" Duration="0:0:0.22" />
                                             </Storyboard>
@@ -229,8 +331,7 @@
                                                         <CubicEase EasingMode="EaseOut" />
                                                     </DoubleAnimation.EasingFunction>
                                                 </DoubleAnimation>
-                                                <ColorAnimation Storyboard.TargetName="Track" Storyboard.TargetProperty="(Border.Background).(SolidColorBrush.Color)"
-                                                                To="#33FFFFFF" Duration="0:0:0.22" />
+                                                <DoubleAnimation Storyboard.TargetName="On" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.22" />
                                                 <ColorAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(Shape.Fill).(SolidColorBrush.Color)"
                                                                 To="#FFFFFFFF" Duration="0:0:0.22" />
                                             </Storyboard>
@@ -351,7 +452,7 @@
                                     <Setter TargetName="Bd" Property="Background" Value="{DynamicResource RaisedBrush}" />
                                 </Trigger>
                                 <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                                     <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SelectedBrush}" />
                                 </DataTrigger>
                                 <Trigger Property="IsPressed" Value="True">
@@ -389,7 +490,7 @@
                                     <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}" />
                                 </Trigger>
                                 <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="#E6FFFFFF" />
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
                                     <Setter Property="Foreground" Value="#FF0A0A0E" />
                                 </DataTrigger>
                             </ControlTemplate.Triggers>
@@ -558,7 +659,7 @@
                 <Setter Property="Focusable" Value="False" />
                 <Setter Property="Cursor" Value="Hand" />
                 <Setter Property="Height" Value="16" />
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                 <Setter Property="local:SliderDrag.IsEnabled" Value="True" />
                 <Setter Property="Template">
                     <Setter.Value>
@@ -657,7 +758,7 @@
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="ToolTip">
-                            <Border Background="#F21A1A20" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="6" Padding="9,5">
+                            <Border Background="{DynamicResource TooltipBrush}" BorderBrush="{DynamicResource TooltipBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="9,5">
                                 <ContentPresenter />
                             </Border>
                         </ControlTemplate>
@@ -781,9 +882,40 @@
                 <Style.Triggers>
                     <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
                         <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
-                        <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                        <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                     </DataTrigger>
                 </Style.Triggers>
+            </Style>
+
+            <!-- One row of a settings card (see SettingRow) -->
+            <Style TargetType="local:SettingRow">
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="local:SettingRow">
+                            <Grid x:Name="Row" Margin="18,12,20,12" MinHeight="38" Background="Transparent">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="36" Height="36" CornerRadius="11" Background="{DynamicResource RaisedBrush}" VerticalAlignment="Center" Margin="0,0,14,0">
+                                    <TextBlock Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontWeight="Normal" FontSize="15" Foreground="{DynamicResource AccentBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,24,0">
+                                    <TextBlock Text="{TemplateBinding Title}" FontSize="14" FontWeight="Bold" />
+                                    <TextBlock Text="{TemplateBinding Detail}" FontSize="12.5" LineHeight="17" Foreground="{DynamicResource SubtleTextBrush}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ContentPresenter Grid.Column="2" VerticalAlignment="Center" />
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="Row" Property="Opacity" Value="0.42" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
             </Style>
 
             <!-- Rectangular text field (playlist title / description). -->
@@ -802,7 +934,7 @@
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsKeyboardFocused" Value="True">
-                                    <Setter TargetName="Bd" Property="BorderBrush" Value="#80FFFFFF" />
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>

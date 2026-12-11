@@ -1,4 +1,7 @@
-﻿using System.IO;
+﻿// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -65,6 +68,23 @@ public static class AsyncImage
     public static bool GetSwapInPlace(DependencyObject d) => (bool)d.GetValue(SwapInPlaceProperty);
     public static void SetSwapInPlace(DependencyObject d, bool value) => d.SetValue(SwapInPlaceProperty, value);
 
+    /// <summary>
+    /// Out of sight for now: pictures under an element that's held aren't loaded until it's let go. Set by
+    /// <see cref="OneRowPanel"/> on the tiles that don't fit in the window.
+    /// </summary>
+    public static readonly DependencyProperty HoldProperty = DependencyProperty.RegisterAttached(
+        "Hold", typeof(bool), typeof(AsyncImage), new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits, OnHoldChanged));
+
+    public static bool GetHold(DependencyObject d) => (bool)d.GetValue(HoldProperty);
+    public static void SetHold(DependencyObject d, bool value) => d.SetValue(HoldProperty, value);
+
+    private static void OnHoldChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is true) return; // what's already loaded stays
+        if (d is Image image ? image.Source == null && GetUrl(d) is { Length: > 0 }
+            : d is Border { Background: null } && GetBackgroundUrl(d) is { Length: > 0 }) Load(d);
+    }
+
     public static int GetWidth(DependencyObject d) => (int)d.GetValue(WidthProperty);
     public static void SetWidth(DependencyObject d, int value) => d.SetValue(WidthProperty, value);
 
@@ -74,6 +94,24 @@ public static class AsyncImage
         Cache.Clear();
         Recent.Clear();
         _cacheBytes = 0;
+    }
+
+    /// <summary>
+    /// Lets go of every picture under <paramref name="root"/> (it's out of sight for a while, and they come
+    /// back from disk); <see cref="Restore"/> brings them back.
+    /// </summary>
+    public static void Release(DependencyObject root)
+    {
+        ForEach(root, d => Apply(d, null, fade: false));
+        ClearCache();
+    }
+
+    public static void Restore(DependencyObject root) => ForEach(root, Load);
+
+    private static void ForEach(DependencyObject d, Action<DependencyObject> act)
+    {
+        if (d is Image ? GetUrl(d) is { Length: > 0 } : GetBackgroundUrl(d) is { Length: > 0 }) act(d);
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++) ForEach(VisualTreeHelper.GetChild(d, i), act);
     }
 
     private static bool TryGet(string key, out ImageSource image)
@@ -113,12 +151,14 @@ public static class AsyncImage
         return Math.Max(16, (int)Math.Ceiling(width / 2.0 * Math.Clamp(scale, 1, 2)));
     }
 
-    private static async void OnSourceChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    private static void OnSourceChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) => Load(d);
+
+    private static async void Load(DependencyObject d)
     {
         var url = d is Image ? GetUrl(d) : GetBackgroundUrl(d);
         var width = GetWidth(d);
         var decode = DecodeWidth(d, width);
-        if (string.IsNullOrEmpty(url))
+        if (string.IsNullOrEmpty(url) || GetHold(d))
         {
             Apply(d, null, fade: false);
             return;
@@ -150,10 +190,10 @@ public static class AsyncImage
         if (now == url && GetWidth(d) == width && (image != null || !swap)) Apply(d, image, fade: !swap);
     }
 
-    /// <param name="fade">Ease a cover in when it arrives late, instead of popping (glass mode only).</param>
+    /// <param name="fade">Ease a cover in when it arrives late, instead of popping.</param>
     private static void Apply(DependencyObject d, ImageSource? image, bool fade)
     {
-        fade &= image != null && Frost.IsGlass;
+        fade &= image != null;
         switch (d)
         {
             case Image img:
@@ -179,17 +219,8 @@ public static class AsyncImage
         {
             return await Task.Run(async () =>
             {
-                var bytes = url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-                    ? await DownloadAsync(url)
-                    : await File.ReadAllBytesAsync(url);
-                var img = new BitmapImage();
-                img.BeginInit();
-                img.StreamSource = new MemoryStream(bytes);
-                img.DecodePixelWidth = width;
-                img.CacheOption = BitmapCacheOption.OnLoad;
-                img.EndInit();
-                img.Freeze();
-                return (ImageSource)img;
+                await using var file = await OpenAsync(url);
+                return (ImageSource)Decode(file, width);
             });
         }
         catch
@@ -198,10 +229,68 @@ public static class AsyncImage
         }
     }
 
+    /// <summary>
+    /// The picture at <paramref name="width"/>, holding nothing but its own pixels. (A BitmapImage keeps the
+    /// file it was read from in memory for as long as the picture is shown: often more than the picture.)
+    /// </summary>
+    internal static unsafe BitmapSource Decode(Stream file, int width)
+    {
+        var img = new BitmapImage();
+        img.BeginInit();
+        img.StreamSource = file;
+        img.DecodePixelWidth = width;
+        img.CacheOption = BitmapCacheOption.None; // decoded once, straight into the pixels below
+        img.EndInit();
+
+        int w = img.PixelWidth, h = img.PixelHeight;
+        var stride = (w * img.Format.BitsPerPixel + 31) / 32 * 4;
+        var size = stride * h;
+        var pixels = System.Runtime.InteropServices.NativeMemory.Alloc((nuint)size);
+        try
+        {
+            img.CopyPixels(new Int32Rect(0, 0, w, h), (nint)pixels, size, stride);
+            var picture = BitmapSource.Create(w, h, img.DpiX, img.DpiY, img.Format, img.Palette, (nint)pixels, size, stride);
+            picture.Freeze(); // usable from the UI thread
+            return picture;
+        }
+        finally { System.Runtime.InteropServices.NativeMemory.Free(pixels); }
+    }
+
+    /// <summary>A picture's file, opened rather than read into memory where it's on disk.</summary>
+    private static async Task<Stream> OpenAsync(string url)
+    {
+        static Stream Open(string path) => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 32 * 1024, FileOptions.SequentialScan);
+
+        if (MixCovers.IsOwn(url)) return Open(await MixCovers.FileAsync(url)); // drawn by Yesify
+        if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return Open(url);
+        try
+        {
+            var file = DiskFile(url);
+            if (File.Exists(file))
+            {
+                var saved = Open(file);
+                if (saved.Length > 0) return saved;
+                saved.Dispose();
+            }
+        }
+        catch { /* unreadable: download it again */ }
+        return new MemoryStream(await DownloadAsync(url));
+    }
+
+    private static string DiskFile(string url) => Path.Combine(DiskDir, Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(url))) + ".img");
+
+    /// <summary>A picture's bytes, from the web (see <see cref="DownloadAsync"/>) or a local file.</summary>
+    internal static Task<byte[]> BytesAsync(string url) =>
+        url.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? DownloadAsync(url)
+        : MixCovers.IsOwn(url) ? OwnBytesAsync(url) // drawn by Yesify
+        : File.ReadAllBytesAsync(url);
+
+    private static async Task<byte[]> OwnBytesAsync(string url) => await File.ReadAllBytesAsync(await MixCovers.FileAsync(url));
+
     /// <summary>The image's bytes: from disk if it was downloaded before, otherwise from the web (and saved).</summary>
     private static async Task<byte[]> DownloadAsync(string url)
     {
-        var file = Path.Combine(DiskDir, Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(url))) + ".img");
+        var file = DiskFile(url);
         try
         {
             if (File.Exists(file))

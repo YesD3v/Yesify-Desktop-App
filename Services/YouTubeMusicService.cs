@@ -1,4 +1,7 @@
-﻿using System.Net.Http;
+﻿// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Net.Http;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -78,7 +81,8 @@ public sealed partial class YouTubeMusicService
         req.Headers.Add("Origin", "https://music.youtube.com");
         using var resp = await _http.SendAsync(req, ct);
         resp.EnsureSuccessStatusCode();
-        return JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct));
+        await using var json = await resp.Content.ReadAsStreamAsync(ct);
+        return await JsonNode.ParseAsync(json, cancellationToken: ct);
     }
 
     private Task<JsonNode?> BrowseRawAsync(string browseId, string? @params, CancellationToken ct)
@@ -136,6 +140,14 @@ public sealed partial class YouTubeMusicService
         catch { return []; }
     }
 
+    /// <summary>Yesify's own cover for a playlist made by YouTube itself (its charts, its moods and genres); null for anyone else's.</summary>
+    private static string? OwnCover(string? id, string title, string by)
+    {
+        if (string.IsNullOrEmpty(id) || title.Length == 0) return null;
+        var chart = by.Contains("YouTube Charts") || id.StartsWith("VLPL4fGSI1pDJn"); // the charts channel's lists
+        return chart || id.StartsWith("VLRDCLAK") || by.Contains("YouTube Music") ? MixCovers.UrlFor(chart, id, title) : null;
+    }
+
     private static string Squash(string s) => new(s.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
 
     /// <summary>The YouTube Music artist with this name (e.g. for a song from Spotify), or null.</summary>
@@ -171,11 +183,12 @@ public sealed partial class YouTubeMusicService
 
     // ================================================================ pages
 
-    public async Task<MusicPage> ArtistAsync(string channelId, CancellationToken ct)
+    /// <param name="fans">Also look up fans' playlists of the artist (a search of its own).</param>
+    public async Task<MusicPage> ArtistAsync(string channelId, CancellationToken ct, bool fans = true)
     {
         var json = await BrowseRawAsync(channelId, null, ct);
         // Fans' playlists of this artist, looked up by name once the page says who it is.
-        var community = Text((json?["header"]?["musicImmersiveHeaderRenderer"] ?? json?["header"]?["musicVisualHeaderRenderer"])?["title"]) is { Length: > 0 } who
+        var community = fans && Text((json?["header"]?["musicImmersiveHeaderRenderer"] ?? json?["header"]?["musicVisualHeaderRenderer"])?["title"]) is { Length: > 0 } who
             ? CommunityPlaylistsAsync(who, ct, 16)
             : Task.FromResult(new List<HomeItem>());
         var page = new MusicPage();
@@ -200,8 +213,8 @@ public sealed partial class YouTubeMusicService
         }
         page.Sections.AddRange(Carousels(json));
         var shown = page.Sections.SelectMany(s => s.Items).Select(i => i.Id).ToHashSet();
-        var fans = (await community).Where(i => !shown.Contains(i.Id)).ToList();
-        if (fans.Count > 0) page.Sections.Add(new HomeSection { Title = "Community playlists", Subtitle = "Made by listeners", Items = fans });
+        var lists = (await community).Where(i => !shown.Contains(i.Id)).ToList();
+        if (lists.Count > 0) page.Sections.Add(new HomeSection { Title = "Community playlists", Subtitle = "Made by listeners", Items = lists });
         return page;
     }
 
@@ -251,7 +264,8 @@ public sealed partial class YouTubeMusicService
         page.Description = Text(header?["description"]?["musicDescriptionShelfRenderer"]?["description"]);
         if (page.Description.Length == 0) page.Description = Text(header?["description"]);
         if (page.Description.Length > 400) page.Description = page.Description[..400].TrimEnd() + "…";
-        page.ImageUrl = Image(header?["thumbnail"], 544);
+        var ownCover = OwnCover(browseId, page.Title, owner);
+        page.ImageUrl = ownCover ?? Image(header?["thumbnail"], 544);
 
         var shelf = FindAll(json, "musicPlaylistShelfRenderer").FirstOrDefault() ?? FindAll(json, "musicShelfRenderer").FirstOrDefault();
         var contents = shelf?["contents"]?.AsArray();
@@ -274,7 +288,7 @@ public sealed partial class YouTubeMusicService
             Id = browseId,
             Name = page.Title,
             Owner = owner.Length > 0 ? owner : "YouTube Music",
-            ImageUrl = Image(header?["thumbnail"], 300),
+            ImageUrl = ownCover ?? Image(header?["thumbnail"], 300),
             Kind = CollectionKind.MusicPlaylist,
         };
         page.Sections.AddRange(Carousels(json).Where(s => s.Items.Count > 0));
@@ -468,6 +482,7 @@ public sealed partial class YouTubeMusicService
                 {
                     Kind = HomeItemKind.MusicCategory,
                     Title = Text(n["buttonText"]),
+                    ImageUrl = MixCovers.GenreUrl(Text(n["buttonText"])),
                     Id = id,
                     Params = (string?)be["params"],
                     Color = color is { } c ? $"#{c & 0xFFFFFFFF:X8}" : null,
@@ -483,7 +498,7 @@ public sealed partial class YouTubeMusicService
                 {
                     "MUSIC_PAGE_TYPE_ALBUM" => new HomeItem { Kind = HomeItemKind.MusicAlbum, Title = Text(n["title"]), Subtitle = subtitle, Id = id, ImageUrl = Image(n["thumbnailRenderer"], 300) },
                     "MUSIC_PAGE_TYPE_ARTIST" => new HomeItem { Kind = HomeItemKind.MusicArtist, Title = Text(n["title"]), Subtitle = subtitle, Id = id, ImageUrl = Image(n["thumbnailRenderer"], 300) },
-                    "MUSIC_PAGE_TYPE_PLAYLIST" => new HomeItem { Kind = HomeItemKind.MusicPlaylist, Title = Text(n["title"]), Subtitle = subtitle, Id = id, ImageUrl = Image(n["thumbnailRenderer"], 300) },
+                    "MUSIC_PAGE_TYPE_PLAYLIST" => new HomeItem { Kind = HomeItemKind.MusicPlaylist, Title = Text(n["title"]), Subtitle = subtitle, Id = id, ImageUrl = OwnCover(id, Text(n["title"]), subtitle) ?? Image(n["thumbnailRenderer"], 300) },
                     _ => null,
                 };
             }
@@ -504,7 +519,7 @@ public sealed partial class YouTubeMusicService
                 {
                     "MUSIC_PAGE_TYPE_ARTIST" => new HomeItem { Kind = HomeItemKind.MusicArtist, Title = title, Subtitle = subtitle, Id = id, ImageUrl = image },
                     "MUSIC_PAGE_TYPE_ALBUM" => new HomeItem { Kind = HomeItemKind.MusicAlbum, Title = title, Subtitle = subtitle, Id = id, ImageUrl = image },
-                    "MUSIC_PAGE_TYPE_PLAYLIST" => new HomeItem { Kind = HomeItemKind.MusicPlaylist, Title = title, Subtitle = subtitle, Id = id, ImageUrl = image },
+                    "MUSIC_PAGE_TYPE_PLAYLIST" => new HomeItem { Kind = HomeItemKind.MusicPlaylist, Title = title, Subtitle = subtitle, Id = id, ImageUrl = OwnCover(id, title, subtitle) ?? image },
                     _ => null,
                 };
             }

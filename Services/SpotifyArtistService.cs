@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System.Collections.Concurrent;
 using System.Net.Http;
 using System.Text;
@@ -53,13 +56,78 @@ public sealed partial class SpotifyArtistService
 
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private readonly SemaphoreSlim _gate = new(4);
-    // Loaded on first use (several MB): Home is shown from its own saved copy, so starting up doesn't wait for this.
-    private readonly Lazy<ConcurrentDictionary<string, ArtistPage>> _artistsLazy =
-        new(() => new(Storage.Load<Dictionary<string, ArtistPage>>(ArtistsFile)));
-    private readonly Lazy<ConcurrentDictionary<string, List<ArtistRef>>> _trackArtistsLazy =
-        new(() => new(Storage.Load<Dictionary<string, List<ArtistRef>>>(TrackArtistsFile)));
-    private ConcurrentDictionary<string, ArtistPage> _artists => _artistsLazy.Value;
-    private ConcurrentDictionary<string, List<ArtistRef>> _trackArtists => _trackArtistsLazy.Value;
+    private readonly object _dataLock = new();
+    private ConcurrentDictionary<string, ArtistPage>? _artistsData;
+    private ConcurrentDictionary<string, List<ArtistRef>>? _trackArtistsData;
+    private int _users;
+    private bool _changed;
+
+    // Several MB on disk and more in memory, needed for a few seconds a day (building Home) and when opening an
+    // artist: loaded by the first to need it, let go of by the last (see UseAsync).
+    private ConcurrentDictionary<string, ArtistPage> _artists
+    {
+        get
+        {
+            lock (_dataLock) return _artistsData ??= new(Storage.Load<Dictionary<string, ArtistPage>>(ArtistsFile));
+        }
+    }
+
+    private ConcurrentDictionary<string, List<ArtistRef>> _trackArtists
+    {
+        get
+        {
+            lock (_dataLock) return _trackArtistsData ??= new(Storage.Load<Dictionary<string, List<ArtistRef>>>(TrackArtistsFile));
+        }
+    }
+
+    /// <summary>
+    /// Keeps the cached pages in memory until the result is disposed (loading them off the UI thread first).
+    /// Anything new is saved then, in the background, and the pages are dropped.
+    /// </summary>
+    public async Task<IDisposable> UseAsync()
+    {
+        lock (_dataLock) _users++;
+        var use = new Use(this);
+        try
+        {
+            await Task.Run(() => (_artists, _trackArtists));
+            return use;
+        }
+        catch
+        {
+            use.Dispose();
+            throw;
+        }
+    }
+
+    private void Done()
+    {
+        lock (_dataLock)
+        {
+            if (--_users > 0) return;
+        }
+        _ = Task.Run(() =>
+        {
+            Save();
+            lock (_dataLock)
+            {
+                if (_users > 0 || _changed) return; // wanted again meanwhile
+                _artistsData = null;
+                _trackArtistsData = null;
+            }
+        });
+    }
+
+    private sealed class Use(SpotifyArtistService owner) : IDisposable
+    {
+        private int _done;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _done, 1) == 0) owner.Done();
+        }
+    }
+
     private readonly object _saveLock = new();
 
     public SpotifyArtistService()
@@ -82,6 +150,7 @@ public sealed partial class SpotifyArtistService
     /// <summary>The artist's page; an old copy if Spotify can't be reached.</summary>
     public async Task<ArtistPage?> GetArtistAsync(string id, CancellationToken ct)
     {
+        using var use = await UseAsync();
         if (IsFresh(id)) return Cached(id);
         await _gate.WaitAsync(ct);
         try
@@ -89,6 +158,7 @@ public sealed partial class SpotifyArtistService
             if (IsFresh(id)) return Cached(id);
             var page = await FetchArtistAsync(id, ct);
             _artists[id] = page;
+            _changed = true;
             return page;
         }
         catch (OperationCanceledException) { throw; }
@@ -195,6 +265,7 @@ public sealed partial class SpotifyArtistService
                 .Select(x => new ArtistRef(x.Id!, x.Name!, null))
                 .ToList();
             _trackArtists[trackId] = result;
+            _changed = true;
             return result;
         }
         catch (OperationCanceledException) { throw; }
@@ -205,10 +276,12 @@ public sealed partial class SpotifyArtistService
         }
     }
 
-    public void Save()
+    private void Save()
     {
         lock (_saveLock)
         {
+            if (!_changed) return;
+            _changed = false;
             // Drop pages nobody needed for a month, so the file doesn't grow forever.
             foreach (var old in _artists.Where(p => DateTime.UtcNow - p.Value.FetchedUtc > TimeSpan.FromDays(30)).Select(p => p.Key).ToList())
                 _artists.TryRemove(old, out _);

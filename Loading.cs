@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -170,8 +173,7 @@ public sealed class GlassBlock : Border
 
     public GlassBlock()
     {
-        Background = new LinearGradientBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 90);
-        BorderBrush = new LinearGradientBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x08, 0xFF, 0xFF, 0xFF), 90);
+        Dress();
         BorderThickness = new Thickness(1);
         CornerRadius = new CornerRadius(8);
         IsHitTestVisible = false;
@@ -200,8 +202,26 @@ public sealed class GlassBlock : Border
         Loaded += (_, _) => Animate();
     }
 
+    private static readonly Brush GlassFill = Still(new LinearGradientBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 90));
+    private static readonly Brush GlassEdge = Still(new LinearGradientBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x08, 0xFF, 0xFF, 0xFF), 90));
+    private static readonly Brush FlatFill = Still(new SolidColorBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)));
+
+    private static Brush Still(Brush b)
+    {
+        b.Freeze();
+        return b;
+    }
+
+    /// <summary>A pane of glass, or in the Halftone look a flat block.</summary>
+    private void Dress()
+    {
+        Background = Theme.IsHalftone ? FlatFill : GlassFill;
+        BorderBrush = Theme.IsHalftone ? null : GlassEdge;
+    }
+
     private void Animate()
     {
+        Dress();
         if (!IsVisible || !IsLoaded || Window.GetWindow(this) is not { ActualWidth: > 0 } window)
         {
             _move.BeginAnimation(TranslateTransform.XProperty, null);

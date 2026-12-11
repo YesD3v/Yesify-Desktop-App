@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,10 +13,10 @@ namespace Yesify;
 /// <summary>
 /// Idle screen: after a while with nothing touched in this window (Settings, Screen saver; never in cinema),
 /// the app's panels are taken out of the window altogether and its memory given back to Windows (re-trimmed
-/// every 30 s), the backdrop stops moving and the UI refresh stops; a sleepy "Z z z" with the time
-/// sits still over the artwork backdrop. If Yesify is the active window it also goes full screen, and steps back
-/// out the moment another window takes over, so it never sits on top of a game. Any input wakes it: a short
-/// "waking up" shows while the app is laid out again, then everything fades back in.
+/// every 30 s), the backdrop stops moving and the UI refresh stops; what's left is the time, or the playing
+/// song, or the dots (Settings, Sleep screen), in the look's colors. The window itself stays exactly as it is.
+/// <para>Asleep, Yesify does next to nothing: the clock is looked at twice a minute, covers are let go of, a new
+/// song is swapped in without a fade, and the dots (if picked) only move while music plays. Any input wakes it: a short "waking up" shows while the app is laid out again, then everything fades back in.</para>
 /// </summary>
 public partial class MainWindow
 {
@@ -23,7 +26,6 @@ public partial class MainWindow
     private Point? _lastMouse;
     private bool _idle;
     private bool _waking;
-    private bool _idleMadeFullscreen;
     private Panel? _rootHost;
     private int _rootIndex;
     private DateTime _lastIdleTrim;
@@ -37,11 +39,6 @@ public partial class MainWindow
         AddHandler(PreviewStylusDownEvent, new StylusDownEventHandler(Idle_Input), true);
         AddHandler(PreviewTouchDownEvent, new EventHandler<TouchEventArgs>(Idle_Input), true);
         Activated += (_, _) => NoteActivity();
-        Deactivated += (_, _) =>
-        {
-            // Another window took over: never stay full screen and on top of it.
-            if (_idle && _idleMadeFullscreen) { _idleMadeFullscreen = false; SetFullscreen(false); }
-        };
         _idleTimer.Tick += (_, _) => IdleTick();
         _idleTimer.Start();
     }
@@ -76,8 +73,8 @@ public partial class MainWindow
         if (_idle)
         {
             UpdateIdleClock();
-            if (Vm.IsCinema && !_waking) WakeFromIdle(); // cinema was opened some other way (a hotkey)
-            else if (_rootHost != null && DateTime.UtcNow - _lastIdleTrim > TimeSpan.FromSeconds(30))
+            PaceIdleTimer();
+            if (_rootHost != null && DateTime.UtcNow - _lastIdleTrim > TimeSpan.FromSeconds(30))
             {
                 // Song changes and downloads touch new memory; the idle screen itself needs very little.
                 _lastIdleTrim = DateTime.UtcNow;
@@ -91,7 +88,25 @@ public partial class MainWindow
         if (DateTime.UtcNow - _lastInput >= TimeSpan.FromSeconds(seconds)) EnterIdle();
     }
 
-    private void UpdateIdleClock() => IdleClock.Text = DateTime.Now.ToShortTimeString();
+    /// <summary>Asleep, the timer only comes round when the clock changes (and halfway, to give memory back).</summary>
+    private void PaceIdleTimer()
+    {
+        var left = 60.05 - DateTime.Now.TimeOfDay.TotalSeconds % 60;
+        _idleTimer.Interval = TimeSpan.FromSeconds(left > 31 ? left - 30 : left);
+    }
+
+    private void UpdateIdleClock()
+    {
+        var now = DateTime.Now;
+        // "10:12" big, "PM" small beside it (nothing where the clock runs to 24).
+        var mark = System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat is { } f && f.ShortTimePattern.Contains('t')
+            ? now.Hour < 12 ? f.AMDesignator : f.PMDesignator : "";
+        var time = now.ToShortTimeString();
+        IdleClock.Text = mark.Length > 0 ? time.Replace(mark, "").Trim() : time;
+        IdleHalf.Text = mark;
+        IdleTime.Text = time;
+        IdleDate.Text = now.ToString("dddd, MMMM d");
+    }
 
     /// <summary>For the test harness: go idle now.</summary>
     internal void EnterIdleNow() => EnterIdle();
@@ -105,6 +120,7 @@ public partial class MainWindow
         var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
 
         UpdateIdleClock();
+        PaceIdleTimer();
         IdleSleep.Visibility = Visibility.Visible;
         IdleSleep.BeginAnimation(OpacityProperty, null);
         IdleSleep.Opacity = 1;
@@ -130,6 +146,7 @@ public partial class MainWindow
                 host.Children.Remove(Root);
             }
             Vm.SetUiVisible(false);
+            AsyncImage.Release(Root);
             UpdateBackdropMotion();
             _lyrics.Refresh();
             _cinemaLyrics.Refresh();
@@ -141,14 +158,6 @@ public partial class MainWindow
             again.Start();
         };
         Root.BeginAnimation(OpacityProperty, hide);
-
-        // Full screen only when Yesify is the window in front: never over a game or another app.
-        _idleMadeFullscreen = false;
-        if (IsActive && WindowState != WindowState.Minimized && !_fullscreen)
-        {
-            SetFullscreen(true);
-            _idleMadeFullscreen = _fullscreen;
-        }
     }
 
     /// <summary>For the test harness: wake now.</summary>
@@ -168,11 +177,12 @@ public partial class MainWindow
         IdleWake.Visibility = Visibility.Visible;
         IdleWake.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)) { BeginTime = TimeSpan.FromMilliseconds(120), EasingFunction = ease });
 
-        if (_idleMadeFullscreen) { _idleMadeFullscreen = false; SetFullscreen(false); }
+        _idleTimer.Interval = TimeSpan.FromSeconds(1);
         if (_rootHost != null)
         {
             _rootHost.Children.Insert(Math.Min(_rootIndex, _rootHost.Children.Count), Root);
             _rootHost = null;
+            AsyncImage.Restore(Root);
         }
         Vm.SetUiVisible(true);
         Root.BeginAnimation(OpacityProperty, null);

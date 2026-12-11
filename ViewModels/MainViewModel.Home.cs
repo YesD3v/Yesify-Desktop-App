@@ -1,4 +1,8 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System.Collections.ObjectModel;
+using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Yesify.Models;
@@ -60,8 +64,13 @@ public sealed partial class MainViewModel
     private void LoadHome()
     {
         var saved = Storage.Load<HomeData>(HomeFile);
+        // From an older Yesify, or its mix covers are gone (the cache was cleared): build it again.
+        var stale = saved.Version < HomeData.CurrentVersion
+                    || saved.Sections.SelectMany(s => s.Items).Any(i => i.Kind == HomeItemKind.Mix && i.ImageUrl is { } u
+                                                                        && !u.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !File.Exists(u));
+        saved.Sections.RemoveAll(s => s.Title == "Community playlists for you");
         ShowHomeData(saved);
-        if (saved.Sections.Count == 0 || saved.BuiltUtc.ToLocalTime().Date != DateTime.Now.Date) _ = BuildHomeAsync(DaySeed());
+        if (stale || saved.Sections.Count == 0 || saved.BuiltUtc.ToLocalTime().Date != DateTime.Now.Date) _ = BuildHomeAsync(DaySeed());
     }
 
     [RelayCommand]
@@ -93,7 +102,7 @@ public sealed partial class MainViewModel
                 else if (item.ImageUrl == null) item.ImageUrl = item.Tracks?.Select(t => t.ImageUrl).FirstOrDefault(u => u != null);
             }
 
-            await AddCommunityPlaylistsAsync(home, cts.Token);
+            await MixCovers.FillAsync(home.Sections.SelectMany(s => s.Items).ToList(), cts.Token);
 
             if (cts.IsCancellationRequested) return;
             ShowHomeData(home);
@@ -113,39 +122,6 @@ public sealed partial class MainViewModel
                     HomeStatus = "Play or like a few songs (or import a playlist) and Home fills up with mixes and songs picked for you.";
             }
         }
-    }
-
-    /// <summary>
-    /// "Community playlists for you": playlists YouTube Music listeners made around your top artists, a few
-    /// per artist, after the songs picked for you. Left out quietly if YouTube Music doesn't answer.
-    /// </summary>
-    private async Task AddCommunityPlaylistsAsync(HomeData home, CancellationToken ct)
-    {
-        var artists = home.Sections.FirstOrDefault(s => s.Title == "Your top artists")?.Items.Select(i => i.Title).Take(4).ToList()
-                      ?? _liked.Tracks.Select(t => t.PrimaryArtist).Where(a => a.Length > 0).GroupBy(a => a, StringComparer.OrdinalIgnoreCase)
-                          .OrderByDescending(g => g.Count()).Select(g => g.Key).Take(4).ToList();
-        if (artists.Count == 0) return;
-        try
-        {
-            var found = await Task.WhenAll(artists.Select(a => _music.CommunityPlaylistsAsync(a, ct, 6)));
-            var not = _notInterested.Snapshot();
-            var picks = new List<HomeItem>();
-            for (var round = 0; round < 6 && picks.Count < 14; round++) // one from each artist in turn
-                foreach (var list in found)
-                    if (round < list.Count && picks.All(p => p.Id != list[round].Id) && !not.Items.Contains(NotInterestedService.ItemKey(list[round])))
-                        picks.Add(list[round]);
-            if (picks.Count < 4) return;
-            var section = new HomeSection
-            {
-                Title = "Community playlists for you",
-                Subtitle = "Made by fans of " + string.Join(", ", artists.Take(3)),
-                Items = picks.Take(14).ToList(),
-            };
-            var after = home.Sections.FindIndex(s => s.Title == "Songs you might like");
-            home.Sections.Insert(after >= 0 ? after + 1 : Math.Min(1, home.Sections.Count), section);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch { /* Home without it */ }
     }
 
     private void ShowHomeData(HomeData home)
@@ -184,7 +160,7 @@ public sealed partial class MainViewModel
             case HomeItemKind.MusicArtist when item.Id != null:
                 return OpenMusicArtistAsync(item.Id);
             case HomeItemKind.MusicPlaylist when item.Id != null:
-                return OpenMusicPlaylistAsync(item.Id);
+                return OpenMusicPlaylistAsync(item.Id, cover: item.ImageUrl);
             case HomeItemKind.MusicCategory when item.Id != null:
                 return OpenMusicBrowseAsync(item.Id, item.Params, item.Title);
         }
@@ -219,7 +195,6 @@ public sealed partial class MainViewModel
                     StatusText = $"Loading “{item.Title}”…";
                     var page = await _artists.GetArtistAsync(item.Id, CancellationToken.None)
                                ?? throw new InvalidOperationException("Spotify didn't answer");
-                    _artists.Save();
                     var songs = page.TopTracks.Select(t => t.ToTrack()).ToList();
                     await _covers.FillAsync(songs, CancellationToken.None);
                     StatusText = "";
@@ -250,7 +225,6 @@ public sealed partial class MainViewModel
         catch { /* Spotify's page below */ }
 
         var page = await _artists.GetArtistAsync(id, ct) ?? throw new InvalidOperationException("Couldn't load that artist.");
-        _artists.Save();
         var result = new MusicPage
         {
             Title = page.Name,
@@ -341,7 +315,7 @@ public sealed partial class MainViewModel
                 : x).ToList();
             HomeSections[i] = new HomeSection { Title = section.Title, Subtitle = section.Subtitle, Items = rebuilt, MoreId = section.MoreId, MoreParams = section.MoreParams, Wrap = section.Wrap };
         }
-        var data = new HomeData { BuiltUtc = _homeBuiltUtc, Sections = HomeSections.ToList() };
+        var data = new HomeData { BuiltUtc = _homeBuiltUtc, Version = HomeData.CurrentVersion, Sections = HomeSections.ToList() };
         try { Storage.Save(HomeFile, data); } catch { /* still off Home for now */ }
     }
 

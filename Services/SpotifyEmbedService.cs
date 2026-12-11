@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
@@ -30,14 +33,16 @@ public sealed partial class SpotifyEmbedService
 
     private readonly SemaphoreSlim _tokenLock = new(1);
     private readonly SemaphoreSlim _gate = new(8);
-    private readonly ConcurrentDictionary<string, CachedTrack> _trackCache;
+    // Only for opening long playlists: loaded when one is.
+    private readonly Lazy<ConcurrentDictionary<string, CachedTrack>> _trackCacheLazy =
+        new(() => new(Storage.Load<Dictionary<string, CachedTrack>>(TrackCacheFile)));
+    private ConcurrentDictionary<string, CachedTrack> _trackCache => _trackCacheLazy.Value;
     private string? _token;
     private DateTime _tokenExpiresUtc;
 
     public SpotifyEmbedService()
     {
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Yesify/1.0");
-        _trackCache = new ConcurrentDictionary<string, CachedTrack>(Storage.Load<Dictionary<string, CachedTrack>>(TrackCacheFile));
     }
 
     public sealed record CachedTrack(string Title, string Artist, string Album, long DurationMs, string? ImageUrl, bool Explicit);

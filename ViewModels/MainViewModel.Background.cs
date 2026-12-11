@@ -1,4 +1,7 @@
-﻿using System.Windows.Media;
+﻿// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Windows.Media;
 using CommunityToolkit.Mvvm.Input;
 
 namespace Yesify.ViewModels;
@@ -39,19 +42,29 @@ public sealed partial class MainViewModel
     public string BackdropColor1
     {
         get => _settings.BackdropColor1;
-        set { if (ParseColor(value) is { } c) SetBackdrop(Hex(c), _settings.BackdropColor1, v => _settings.BackdropColor1 = v, nameof(BackdropBrush1)); }
+        set { if (ParseColor(value) is { } c) SetBackdrop(Hex(c), _settings.BackdropColor1, v => _settings.BackdropColor1 = v, nameof(BackdropColorA)); }
     }
 
     public string BackdropColor2
     {
         get => _settings.BackdropColor2;
-        set { if (ParseColor(value) is { } c) SetBackdrop(Hex(c), _settings.BackdropColor2, v => _settings.BackdropColor2 = v, nameof(BackdropBrush2)); }
+        set { if (ParseColor(value) is { } c) SetBackdrop(Hex(c), _settings.BackdropColor2, v => _settings.BackdropColor2 = v, nameof(BackdropColorB)); }
     }
 
-    public Color BackdropColorA => ParseColor(_settings.BackdropColor1) ?? Color.FromRgb(0x3A, 0x2A, 0x8C);
-    public Color BackdropColorB => ParseColor(_settings.BackdropColor2) ?? Color.FromRgb(0x0E, 0x0B, 0x22);
-    public Brush BackdropBrush1 => Frozen(new SolidColorBrush(BackdropColorA));
-    public Brush BackdropBrush2 => Frozen(new SolidColorBrush(BackdropColorB));
+    public Color BackdropColorA
+    {
+        get => ParseColor(_settings.BackdropColor1) ?? Color.FromRgb(0x3A, 0x2A, 0x8C);
+        set => BackdropColor1 = Hex(value);
+    }
+
+    public Color BackdropColorB
+    {
+        get => ParseColor(_settings.BackdropColor2) ?? Color.FromRgb(0x0E, 0x0B, 0x22);
+        set => BackdropColor2 = Hex(value);
+    }
+
+    /// <summary>The background is your own two colors: their wheels show in Settings.</summary>
+    public bool ShowBackdropColors => BackdropMode == "color";
 
     /// <summary>Ready-made pairs for the custom background ("#top,#bottom").</summary>
     public IReadOnlyList<string> BackdropPresets { get; } =
@@ -94,8 +107,9 @@ public sealed partial class MainViewModel
     {
         if (EqualityComparer<T>.Default.Equals(value, current)) return;
         store(value);
-        SaveSettings();
+        SaveSettingsSoon();
         OnPropertyChanged(nameof(BackdropMode));
+        OnPropertyChanged(nameof(ShowBackdropColors));
         OnPropertyChanged(nameof(BackdropTint));
         OnPropertyChanged(nameof(BackdropBrightness));
         OnPropertyChanged(nameof(BackdropMotion));
@@ -117,10 +131,4 @@ public sealed partial class MainViewModel
     }
 
     private static string Hex(Color c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
-
-    private static T Frozen<T>(T f) where T : System.Windows.Freezable
-    {
-        f.Freeze();
-        return f;
-    }
 }

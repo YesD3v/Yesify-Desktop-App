@@ -1,4 +1,7 @@
-﻿using System.Diagnostics;
+﻿// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -72,6 +75,7 @@ public sealed class LyricsAnimator
         _scroller = scroller;
         _vm.Lyrics.CollectionChanged += OnLyricsReplaced;
         _scroller.PreviewMouseWheel += OnWheel;
+        _scroller.SizeChanged += OnViewResized;
         _list.IsVisibleChanged += OnListVisibleChanged;
         _resync = new DispatcherTimer(ResyncDelay, DispatcherPriority.Normal, (_, _) => Resync(), _scroller.Dispatcher);
         _resync.Stop();
@@ -87,6 +91,7 @@ public sealed class LyricsAnimator
 
     private void OnLyricsReplaced(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
     {
+        _times.Clear();
         // Lines arrive a few per frame; only a clear (a new song) starts over.
         _unsynced = _vm.Lyrics.Count > 0 && _vm.Lyrics.All(l => l.Time == null);
         if (e.Action != System.Collections.Specialized.NotifyCollectionChangedAction.Add)
@@ -195,6 +200,7 @@ public sealed class LyricsAnimator
         _jumping = false;
         _vm.Lyrics.CollectionChanged -= OnLyricsReplaced;
         _scroller.PreviewMouseWheel -= OnWheel;
+        _scroller.SizeChanged -= OnViewResized;
         _list.IsVisibleChanged -= OnListVisibleChanged;
         _list.LayoutUpdated -= OnLayoutUpdated;
         _resync.Stop();
@@ -208,15 +214,16 @@ public sealed class LyricsAnimator
         if (lines.Count == 0 || _unsynced) return; // unsynced: nothing to follow
 
         var idx = -1;
-        for (var i = 0; i < lines.Count; i++)
+        if (_times.Count != lines.Count) ReadTimes();
+        for (var i = 0; i < _times.Count; i++)
         {
-            if (lines[i].Time is not { } t) continue;
-            if (Starts(lines[i], t) <= pos + TimeSpan.FromMilliseconds(100)) idx = i;
+            if (_times[i].Starts is not { } starts) continue;
+            if (starts <= pos + TimeSpan.FromMilliseconds(100)) idx = i;
             else break;
         }
         // Sung, and nothing after it yet (an outro, a long pause): the line dims instead of staying lit
         // through the music. The view stays where it is.
-        var finished = idx >= 0 && Ends(lines[idx]) is { } sungUntil && pos > sungUntil + LingerAfterLine;
+        var finished = idx >= 0 && _times[idx].Ends is { } sungUntil && pos > sungUntil + LingerAfterLine;
         var focus = idx;
         if (finished) idx = -1;
 
@@ -256,6 +263,15 @@ public sealed class LyricsAnimator
             var length = Math.Max(0.05, Length(w).TotalSeconds);
             view.SetProgress(Math.Clamp((pos - w.Start).TotalSeconds / length, 0, 1));
         }
+    }
+
+    // When each line lights up and is done, worked out once: this is looked at on every frame.
+    private readonly List<(TimeSpan? Starts, TimeSpan? Ends)> _times = [];
+
+    private void ReadTimes()
+    {
+        _times.Clear();
+        foreach (var line in _vm.Lyrics) _times.Add((line.Time is { } t ? Starts(line, t) : null, Ends(line)));
     }
 
     private static TimeSpan Length(LyricWord w) => w.End - w.Start > LongestWord ? LongestWord : w.End - w.Start;
@@ -317,6 +333,7 @@ public sealed class LyricsAnimator
     private void ApplyFocus()
     {
         var count = _vm.Lyrics.Count;
+        double? middle = _focus >= 0 && Container(_focus) is { } at ? VisualTreeHelper.GetOffset(at).Y : null;
         for (var i = 0; i < count; i++)
         {
             if (Container(i) is not { } container || Line(i) is not { } root) continue;
@@ -342,9 +359,9 @@ public sealed class LyricsAnimator
             }
             blur *= _blurScale;
 
-            // Far from the line being sung (off screen, or about to be): no blur and no cached picture to keep in
-            // memory. Scrolling shows every line clear anyway.
-            if (!_unsynced && _focus >= 0 && !_userScrolled && Math.Abs(i - _focus) > KeptLooks)
+            // Far off screen: no blur and no cached picture to keep in memory. Scrolling shows every line
+            // clear anyway.
+            if (!_unsynced && _focus >= 0 && !_userScrolled && !NearView(i, container, middle))
             {
                 if (_focusState.Remove(i)) Plain(container, root);
                 continue;
@@ -399,8 +416,36 @@ public sealed class LyricsAnimator
 
     private BitmapCache? _cache;
 
-    /// <summary>How many lines either side of the one being sung keep their blur and cached picture.</summary>
+    /// <summary>Lines this close to the one being sung always keep their look.</summary>
     private const int KeptLooks = 8;
+
+    /// <summary>
+    /// Whether a line is on screen, or could be by the time the next one is sung, with the line being sung at
+    /// <paramref name="middle"/>. Measured, not counted: a tall window shows many more lines than a small one
+    /// (counting left the ones at its bottom sharp and bright).
+    /// </summary>
+    private bool NearView(int i, FrameworkElement container, double? middle)
+    {
+        if (Math.Abs(i - _focus) <= KeptLooks) return true;
+        var view = _scroller.ViewportHeight;
+        if (middle is not { } y || view <= 0) return true; // not laid out yet: keep it, the next pass decides
+        var from = VisualTreeHelper.GetOffset(container).Y - y; // from the line being sung down to this one
+        return from < view * (1 - _anchor) + view * 0.6 && from + container.ActualHeight > -view * (_anchor + 0.6);
+    }
+
+    /// <summary>The view changed size: other lines are on screen now.</summary>
+    private void OnViewResized(object sender, SizeChangedEventArgs e)
+    {
+        if (e.HeightChanged) QueueFocus();
+    }
+
+    /// <summary>The look changed: draw the words again in its colors.</summary>
+    public void Repaint()
+    {
+        for (var i = 0; i < _vm.Lyrics.Count; i++)
+            if (Line(i) is { } root)
+                foreach (var w in Words(root)) w.InvalidateVisual();
+    }
 
     /// <summary>A line with no look of its own: no blur, no cached picture, full brightness from its holder.</summary>
     private static void Plain(FrameworkElement container, FrameworkElement root)
