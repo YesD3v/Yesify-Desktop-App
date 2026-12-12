@@ -14,7 +14,7 @@ public sealed class Settings
     public bool ShowQueue { get; set; }
     public double RightPanelWidth { get; set; } = 340;
     // Most downloaded audio to keep, in MB (Settings → Storage).
-    public long CacheLimitMb { get; set; } = 100;
+    public long CacheLimitMb { get; set; } = 0; // songs stream from memory; the cache is for replays and offline
     // Show what's playing on Discord (Rich Presence).
     public bool DiscordRpc { get; set; } = true;
     // What the Discord status shows. Without the song it's just "Listening to Yesify".

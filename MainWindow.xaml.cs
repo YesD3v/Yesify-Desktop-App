@@ -627,7 +627,7 @@ public partial class MainWindow : Window, IFrostSource
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         var typing = Keyboard.FocusedElement is TextBox;
-        if (e.Key == Key.Escape && Vm.IsCinema && !Vm.IsSettingsOpen && !Vm.IsEditingPlaylist && !Vm.IsImporting)
+        if (e.Key == Key.Escape && Vm.IsCinema && !Vm.IsSettingsOpen && !Vm.IsEditingPlaylist)
         {
             if (_fullscreen) SetFullscreen(false);
             else Vm.IsCinema = false;
@@ -638,11 +638,10 @@ public partial class MainWindow : Window, IFrostSource
             SetFullscreen(!_fullscreen);
             e.Handled = true;
         }
-        else if (e.Key == Key.Escape && (Vm.IsSettingsOpen || Vm.IsEditingPlaylist || Vm.IsImporting))
+        else if (e.Key == Key.Escape && (Vm.IsSettingsOpen || Vm.IsEditingPlaylist))
         {
             Vm.CloseSettingsCommand.Execute(null);
             Vm.CancelEditPlaylistCommand.Execute(null);
-            Vm.CancelImportCommand.Execute(null);
             e.Handled = true;
         }
         else if (e.Key == Key.Space && !typing)
@@ -668,8 +667,6 @@ public partial class MainWindow : Window, IFrostSource
         base.OnPreviewKeyDown(e);
     }
 
-    // ---------------------------------------------------------------- import tile
-
     // ---------------------------------------------------------------- text boxes in dialogs
 
     /// <summary>Puts the cursor in a text box as soon as it appears (search, dialogs).</summary>
@@ -687,8 +684,6 @@ public partial class MainWindow : Window, IFrostSource
     }
 
     private void EditorBackdrop_MouseDown(object sender, MouseButtonEventArgs e) => Vm.CancelEditPlaylistCommand.Execute(null);
-
-    private void ImportBackdrop_MouseDown(object sender, MouseButtonEventArgs e) => Vm.CancelImportCommand.Execute(null);
 
     private void EditorCover_Click(object sender, MouseButtonEventArgs e)
     {

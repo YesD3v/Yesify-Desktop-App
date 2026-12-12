@@ -23,7 +23,7 @@ No account, no Premium, no ads, no skip limits, no telemetry, no obfuscated code
   their own badges.
 - **Library**: Liked Songs, your own playlists, saved ones, and **every album your saved songs come from**,
   as a grid or a list. Filter chips (All, Playlists, Albums), a search that also finds your songs,
-  **Create playlist** and **Import** buttons, and **pins** to keep favorites on top. On an album's page, the
+  a **Create playlist** button, and **pins** to keep favorites on top. On an album's page, the
   songs you haven't saved are grayed out; an album that can't be found on YouTube Music shows the songs
   you saved from it. The sidebar collapses to an icon strip.
 - **Cinema**: the whole window becomes the song, with a big cover, the title and controls, and huge
@@ -35,8 +35,11 @@ No account, no Premium, no ads, no skip limits, no telemetry, no obfuscated code
   Home's recommendations (reset it in Settings).
 - **Background settings**: the album cover or your own colors (with presets), tint, brightness, and an
   optional slow motion with a frame-rate cap (5 to 120 FPS).
-- **Import playlist**: paste a public Spotify playlist, album or track link, or a YouTube video or
-  playlist link.
+- **Import** (in Settings): paste a public playlist, album or song link from Spotify, Apple Music,
+  YouTube Music, YouTube, SoundCloud or Deezer. Apple Music playlists come in up to their first 50 songs
+  and SoundCloud playlists up to their first 5 (what those sites show visitors).
+- **Quick starts**: songs play in about half a second, straight from memory while they download. The
+  audio cache can be turned **Off**, so nothing is kept on disk.
 - **Your own playlists** with a title, description, author and cover picture. Right-click any song to
   add it to one. Imported playlists can be edited too (they become your own copy).
 - **Search** your library instantly, and all of YouTube Music as you type: songs, artists, albums and

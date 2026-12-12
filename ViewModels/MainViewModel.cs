@@ -18,6 +18,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private readonly Settings _settings = Storage.Load<Settings>(SettingsFile);
     private readonly SpotifyEmbedService _spotify = new();
+    private readonly MusicLinks _links = new();
     private readonly CoverService _covers = new();
     private readonly LikedService _liked = new();
     private readonly YouTubeService _youtube;
@@ -40,7 +41,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public MainViewModel()
     {
         // Before the audio service starts: it trims the cache to this limit as it starts.
-        YouTubeService.MaxCacheBytes = Math.Max(50, _settings.CacheLimitMb) * 1024 * 1024;
+        YouTubeService.MaxCacheBytes = Math.Max(0, _settings.CacheLimitMb) * 1024 * 1024;
         _youtube = new YouTubeService();
         _player.Volume = (float)_settings.Volume;
         _volume = _settings.Volume;
@@ -370,43 +371,116 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RefreshQueue();
     }
 
-    // ================================================================ import
+    // ================================================================ import (in Settings)
 
-    [ObservableProperty] private bool _isImporting;
     [ObservableProperty] private string _importText = "";
+    [ObservableProperty] private string _importHint = ImportHelp;
+    [ObservableProperty] private string? _importService; // the app the pasted link is from, lit up under the box
+    [ObservableProperty] private bool _canImport;
+    [ObservableProperty] private bool _isImportBusy;
     private bool _saveNextCollection;
 
-    [RelayCommand]
-    private void BeginImport()
+    private const string ImportHelp = "Playlists and albums are added to your library. Songs play right away.";
+
+    partial void OnImportTextChanged(string value)
     {
-        ImportText = "";
-        IsImporting = true;
+        var text = value.Trim();
+        var link = text.Length > 0 ? MusicLinks.Parse(text) : null;
+        ImportService = link?.ServiceName;
+        CanImport = link != null && !IsImportBusy;
+        ImportHint = text.Length == 0 ? ImportHelp
+            : link == null ? "That isn’t a link Yesify can open. Copy the share link of a playlist, album or song."
+            : link switch
+            {
+                { Kind: "short" } => $"A {link.ServiceName} share link. Import opens what it points to.",
+                { Kind: "song" } => $"{link.Description}. It plays right away.",
+                { Service: MusicService.SoundCloud } => "SoundCloud playlist. SoundCloud only shows visitors its first few songs, so those come in.",
+                { Service: MusicService.AppleMusic, Kind: "playlist" } => "Apple Music playlist. Apple shows visitors its first 50 songs, so up to 50 come in.",
+                _ => $"{link.Description}. It opens and is added to your library.",
+            };
     }
 
-    [RelayCommand]
-    private void CancelImport() => IsImporting = false;
-
-    /// <summary>Opens the pasted link; playlists and albums are also saved to the sidebar.</summary>
+    /// <summary>Opens the pasted link; playlists and albums are also saved to the library.</summary>
     [RelayCommand]
     private async Task ConfirmImportAsync()
     {
-        var text = ImportText.Trim();
-        IsImporting = false;
-        if (text.Length == 0) return;
-
-        var isLink = SpotifyEmbedService.ParseLink(text) != null ||
-                     text.Contains("youtu", StringComparison.OrdinalIgnoreCase) ||
-                     text.Contains("list=", StringComparison.OrdinalIgnoreCase);
-        if (!isLink)
+        if (IsImportBusy || MusicLinks.Parse(ImportText.Trim()) is not { } link) return;
+        IsImportBusy = true;
+        CanImport = false;
+        try
         {
-            StatusText = "Paste a Spotify or YouTube playlist link.";
+            link = await _links.ExpandAsync(link, CancellationToken.None)
+                   ?? throw new InvalidOperationException("that share link doesn’t lead to a playlist, album or song");
+        }
+        catch (Exception ex)
+        {
+            ImportHint = $"Couldn’t open that link: {ex.Message.TrimEnd('.')}.";
+            IsImportBusy = false;
+            CanImport = true;
             return;
         }
+        ImportText = "";
+        _saveNextCollection = link.Kind is "playlist" or "album";
+        try { await OpenLinkAsync(link); }
+        finally
+        {
+            _saveNextCollection = false;
+            IsImportBusy = false;
+            OnImportTextChanged(ImportText);
+        }
+    }
 
-        _saveNextCollection = true;
-        SearchText = text;
-        await SearchAsync();
-        _saveNextCollection = false;
+    /// <summary>Opens a playlist, album or song from any app Yesify reads; songs start playing.</summary>
+    private async Task OpenLinkAsync(MusicLink link)
+    {
+        switch (link.Service, link.Kind)
+        {
+            case (MusicService.Spotify, "playlist" or "album"):
+                await OpenSpotifyCollectionAsync(link.Kind, link.Id);
+                return;
+            case (MusicService.Spotify, _):
+                await PlayOneAsync(async ct => (await _spotify.GetAsync("track", link.Id, ct)).Tracks[0]);
+                return;
+            case (MusicService.YouTube or MusicService.YouTubeMusic, "playlist"):
+                if (PlaylistId.TryParse(link.Id) is { } yt) await OpenYouTubePlaylistAsync(yt);
+                return;
+            case (MusicService.YouTube or MusicService.YouTubeMusic, "album"):
+                await OpenMusicAlbumAsync(link.Id);
+                return;
+            case (MusicService.YouTube or MusicService.YouTubeMusic, _):
+                if (VideoId.TryParse(link.Id) is { } video) await PlayOneAsync(ct => _youtube.GetVideoAsync(video, ct));
+                return;
+            case (_, "playlist" or "album"):
+                await OpenLinkCollectionAsync(link);
+                return;
+            default:
+                await PlayOneAsync(ct => _links.GetSongAsync(link, ct));
+                return;
+        }
+    }
+
+    /// <summary>Shows one song on its own and plays it.</summary>
+    private async Task PlayOneAsync(Func<CancellationToken, Task<Track>> get)
+    {
+        await LoadViewAsync(async ct =>
+        {
+            var t = await get(ct);
+            return (t.Title, t.Artist, t.ImageUrl, new List<Track> { t });
+        });
+        if (Tracks.Count == 1) PlayFrom(Tracks[0]);
+    }
+
+    /// <summary>An Apple Music, SoundCloud or Deezer playlist or album.</summary>
+    private Task OpenLinkCollectionAsync(MusicLink link)
+    {
+        Visit("link:" + link.Url, () => OpenLinkCollectionAsync(link));
+        return LoadViewAsync(async ct =>
+        {
+            var c = await _links.GetCollectionAsync(link, ct);
+            CurrentCollection = c.Info;
+            var count = c.Note ?? $"{c.Tracks.Count} songs";
+            return (c.Info.Name, $"{c.Info.Owner} · {count}", c.Info.ImageUrl, c.Tracks);
+        });
     }
 
     // ================================================================ settings
@@ -419,7 +493,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         // A page of its own (sidebar: Settings), like Library.
         Visit("settings", () => { OpenSettings(); return Task.CompletedTask; });
-        CacheSizeText = $"{FormatSize(YouTubeService.CacheSize())} of {FormatSize(YouTubeService.MaxCacheBytes)}";
+        UpdateCacheText();
         _viewCts?.Cancel();
         IsLoading = false;
         CurrentCollection = null;
@@ -437,8 +511,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         else ShowHome();
     }
 
-    /// <summary>The cache sizes the Settings slider steps through, in MB.</summary>
-    private static readonly long[] CacheSteps = [100, 250, 500, 1024, 2048, 5120, 10240, 20480, 51200];
+    /// <summary>The cache sizes the Settings slider steps through, in MB (0 = keep nothing on disk).</summary>
+    private static readonly long[] CacheSteps = [0, 100, 250, 500, 1024, 2048, 5120, 10240, 20480, 51200];
+
+    private void UpdateCacheText()
+    {
+        var used = YouTubeService.CacheSize();
+        CacheSizeText = YouTubeService.MaxCacheBytes <= 0
+            ? used > 0 ? $"{FormatSize(used)} on disk, cleared as songs change" : "Nothing kept on disk: only the song playing and the next one, in memory"
+            : $"{FormatSize(used)} of {FormatSize(YouTubeService.MaxCacheBytes)} · keeps the songs you play most and the next one up";
+    }
 
     public double CacheStepMax => CacheSteps.Length - 1;
 
@@ -459,20 +541,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 SaveSettings();
                 YouTubeService.MaxCacheBytes = mb * 1024 * 1024;
                 _youtube.ApplyCacheLimit();
-                CacheSizeText = $"{FormatSize(YouTubeService.CacheSize())} of {FormatSize(YouTubeService.MaxCacheBytes)}";
+                UpdateCacheText();
                 OnPropertyChanged(nameof(CacheLimitText));
             }
             OnPropertyChanged(); // snap the knob
         }
     }
 
-    public string CacheLimitText => FormatSize(_settings.CacheLimitMb * 1024 * 1024);
+    public string CacheLimitText => _settings.CacheLimitMb <= 0 ? "Off" : FormatSize(_settings.CacheLimitMb * 1024 * 1024);
 
     [RelayCommand]
     private void ClearAudioCache()
     {
         YouTubeService.ClearCache();
-        CacheSizeText = $"{FormatSize(YouTubeService.CacheSize())} of {FormatSize(YouTubeService.MaxCacheBytes)}";
+        UpdateCacheText();
         StatusText = "Downloaded audio cleared.";
     }
 
@@ -801,7 +883,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 tracks[i].IsLiked = _liked.Contains(tracks[i]);
                 tracks[i].IsDimmed = false;
             }
-            if (CurrentCollection is { Kind: CollectionKind.MusicAlbum or CollectionKind.Album } album) DimUnsaved(album, title, tracks);
+            if (CurrentCollection is { } album && album.Kind.IsAlbum()) DimUnsaved(album, title, tracks);
             // One update for the whole list instead of one per song (hundreds of layout passes).
             Tracks.ReplaceAll(tracks);
             IsLoading = false;
@@ -830,6 +912,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         if (p.Kind == CollectionKind.YouTubePlaylist && PlaylistId.TryParse(p.Id) is { } ytId)
             return OpenYouTubePlaylistAsync(ytId);
+        if (MusicLinks.FromSaved(p) is { } link) return OpenLinkCollectionAsync(link);
         return OpenSpotifyCollectionAsync(p.Kind == CollectionKind.Album ? "album" : "playlist", p.Id);
     }
 
@@ -905,42 +988,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (text.Length == 0) return;
         SelectedPlaylist = null;
 
-        if (SpotifyEmbedService.ParseLink(text) is { } link)
+        if (MusicLinks.Parse(text) is { } link)
         {
-            switch (link.Kind)
+            try
             {
-                case "playlist":
-                case "album":
-                    await OpenSpotifyCollectionAsync(link.Kind, link.Id);
-                    return;
-                case "track":
-                    await LoadViewAsync(async ct =>
-                    {
-                        var t = (await _spotify.GetAsync("track", link.Id, ct)).Tracks[0];
-                        return (t.Title, t.Artist, t.ImageUrl, new List<Track> { t });
-                    });
-                    if (Tracks.Count == 1) PlayFrom(Tracks[0]);
-                    return;
-                default:
-                    StatusText = $"Spotify {link.Kind} links aren't supported. Try a playlist, album or track link.";
-                    return;
+                link = await _links.ExpandAsync(link, CancellationToken.None)
+                       ?? throw new InvalidOperationException("that share link doesn’t lead to a playlist, album or song");
             }
-        }
-
-        if (text.Contains("list=", StringComparison.OrdinalIgnoreCase) && PlaylistId.TryParse(text) is { } ytPlaylist)
-        {
-            await OpenYouTubePlaylistAsync(ytPlaylist);
+            catch (Exception ex)
+            {
+                StatusText = $"Couldn’t open that link: {ex.Message.TrimEnd('.')}.";
+                return;
+            }
+            await OpenLinkAsync(link);
             return;
         }
-
-        if (text.Contains("youtu", StringComparison.OrdinalIgnoreCase) && VideoId.TryParse(text) is { } videoId)
+        if (SpotifyEmbedService.ParseLink(text) is { } other)
         {
-            await LoadViewAsync(async ct =>
-            {
-                var t = await _youtube.GetVideoAsync(videoId, ct);
-                return (t.Title, t.Artist, t.ImageUrl, new List<Track> { t });
-            });
-            if (Tracks.Count == 1) PlayFrom(Tracks[0]);
+            StatusText = $"Spotify {other.Kind} links can’t be opened. Try a playlist, album or song link.";
             return;
         }
 
@@ -1213,6 +1278,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         CurrentTrack = track;
         RefreshQueue();
         IsPlaying = false;
+        IsResolving = false; // restarts the loading ring's 1.5 s wait for this song (when skipping through several)
         IsResolving = true;
         PositionSeconds = 0;
         PositionText = "0:00";
@@ -1224,10 +1290,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
-            var path = await _youtube.GetAudioFileAsync(track, cts.Token);
+            // The song itself if it's downloaded, otherwise it plays as it arrives.
+            var source = await _youtube.GetAudioAsync(track, cts.Token);
             if (cts.IsCancellationRequested) return;
 
-            var opened = await AudioPlayer.OpenAsync(path);
+            var opened = await AudioPlayer.OpenAsync(source);
             if (cts.IsCancellationRequested)
             {
                 opened.Dispose(); // skipped again while it opened

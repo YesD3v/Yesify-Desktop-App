@@ -1,0 +1,282 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json.Nodes;
+using YoutubeExplode.Videos.Streams;
+using Yesify.Models;
+
+namespace Yesify.Services;
+
+/// <summary>What a song plays from: a downloaded file, or the song arriving in memory.</summary>
+public sealed record AudioSource(string? Path, SongBuffer? Buffer);
+
+// ---------------------------------------------------------------- starting songs fast
+//
+// Measured (Dec 2026): YoutubeExplode takes 5-11 s to find a song's audio, which is what made a song slow to
+// start. YouTube's own iPhone app gets the same file's address in 0.1-0.2 s, but that address only serves the
+// first megabyte (about a minute of music). So both run at once: the song starts on the first megabyte from
+// the quick address, and the rest comes from YoutubeExplode's address once it has it (the bytes are the same
+// file: checked to be identical). Playback reads straight from memory as the bytes come in; the finished
+// song only goes to disk if the cache is on.
+public sealed partial class YouTubeService
+{
+    private const string QuickAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+    private const long QuickLimit = 1 << 20; // the quick address serves this much and no more
+    private const long StartBytes = 256 * 1024; // enough to open the song and play its first ~15 s
+    private static readonly TimeSpan QuickLife = TimeSpan.FromHours(1);
+
+    private sealed record QuickStream(string Url, long Length);
+
+    private readonly ConcurrentDictionary<string, (Task<QuickStream?> Task, DateTime At)> _quick = new();
+    private readonly ConcurrentDictionary<string, Lazy<Task<SongBuffer>>> _buffers = new();
+    private readonly HttpClient _media = CreateMediaClient();
+
+    private static HttpClient CreateMediaClient()
+    {
+        var http = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) { Timeout = Timeout.InfiniteTimeSpan };
+        return http;
+    }
+
+    /// <summary>
+    /// What to play for a track: its file if the song is downloaded, otherwise the song in memory, ready as
+    /// soon as its first part is in (the rest keeps coming while it plays).
+    /// </summary>
+    public async Task<AudioSource> GetAudioAsync(Track track, CancellationToken ct)
+    {
+        if (track.SpotifyId != null && string.IsNullOrWhiteSpace(track.Title))
+        {
+            track.YouTubeId = null;
+            throw new InvalidOperationException("this song isn't available on Spotify anymore");
+        }
+
+        var id = await VideoIdAsync(track, ct);
+        if (CachedFile(id) is { } cached)
+        {
+            File.SetLastAccessTimeUtc(cached, DateTime.UtcNow);
+            Mp4Fixer.RemoveEditList(cached); // files cached by older versions
+            return new AudioSource(cached, null);
+        }
+
+        var lazy = _buffers.GetOrAdd(id, key => new Lazy<Task<SongBuffer>>(() => StartBufferAsync(key)));
+        try
+        {
+            var song = await lazy.Value.WaitAsync(ct);
+            if (!song.Failed) return new AudioSource(null, song);
+            _buffers.TryRemove(new(id, lazy));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch
+        {
+            _buffers.TryRemove(new(id, lazy));
+        }
+        // Not an MP4 (rare: some videos only have WebM audio) or the quick way failed: the old way, a file.
+        return new AudioSource(await GetAudioFileAsync(track, ct), null);
+    }
+
+    private static string? CachedFile(string id) =>
+        Directory.EnumerateFiles(CacheDir, id + ".*").FirstOrDefault(f => !f.EndsWith(".part") && !f.EndsWith(".tmp"));
+
+    /// <summary>Starts a song's download into memory; returns once enough is in to start playing.</summary>
+    private async Task<SongBuffer> StartBufferAsync(string id)
+    {
+        var full = StreamAsync(id); // the slow lookup starts right away, in parallel
+        var quick = await QuickAsync(id);
+        if (quick != null)
+        {
+            var song = new SongBuffer(id, quick.Length, "m4a");
+            var playable = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Progress() { if (song.Available >= Math.Min(song.Length, StartBytes)) playable.TrySetResult(); }
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await FetchAsync(quick.Url, song, Math.Min(quick.Length, QuickLimit), QuickAgent, CancellationToken.None, Progress);
+                }
+                catch
+                {
+                    _quick.TryRemove(id, out _); // the rest, or all of it, comes from the usual address
+                }
+                await FinishAsync(song, id, Progress); // from wherever the quick part stopped
+                if (song.IsComplete) playable.TrySetResult();
+                else playable.TrySetException(new InvalidOperationException("the download failed"));
+            });
+            await playable.Task;
+            Mp4Fixer.RemoveEditList(song.Head(64 * 1024));
+            return song;
+        }
+
+        // The usual way, streamed: playable once the first part is in.
+        using var timeout = new CancellationTokenSource(DownloadTimeout);
+        var stream = await full.WaitAsync(timeout.Token);
+        if (stream.Container != Container.Mp4) throw new NotSupportedException("not an MP4");
+        var whole = new SongBuffer(id, stream.Size.Bytes, "m4a");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await FetchAsync(stream.Url, whole, whole.Length, null, CancellationToken.None, onProgress: () =>
+                {
+                    if (whole.Available >= Math.Min(whole.Length, StartBytes)) started.TrySetResult();
+                });
+                Done(whole);
+            }
+            catch (Exception e)
+            {
+                _streams.TryRemove(id, out _);
+                whole.Fail(e);
+                started.TrySetException(e);
+                _buffers.TryRemove(id, out _);
+            }
+        });
+        await started.Task.WaitAsync(timeout.Token);
+        Mp4Fixer.RemoveEditList(whole.Head(64 * 1024));
+        return whole;
+    }
+
+    /// <summary>Fetches the rest of a song that started on the quick address.</summary>
+    private async Task FinishAsync(SongBuffer song, string id, Action progress)
+    {
+        try
+        {
+            if (!song.IsComplete)
+                for (var attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        using var timeout = new CancellationTokenSource(DownloadTimeout);
+                        await StreamAsync(id).WaitAsync(timeout.Token);
+                        // The same file at the usual address: same size (YouTube also has louder-normalized
+                        // copies of some songs, at the same bitrate but a different size).
+                        var same = _audioLists.TryGetValue(id, out var all)
+                            ? all.FirstOrDefault(s => s.Container == Container.Mp4 && s.Size.Bytes == song.Length)
+                            : null;
+                        if (same == null) throw new InvalidOperationException("YouTube doesn't offer the rest of this file");
+                        // No time limit: a slow connection is fine, a stall gives up on its own.
+                        await FetchAsync(same.Url, song, song.Length, null, CancellationToken.None, progress);
+                        break;
+                    }
+                    catch (Exception) when (attempt == 0)
+                    {
+                        _streams.TryRemove(id, out _); // an expired or failed lookup: once more, afresh
+                    }
+                }
+            Done(song);
+        }
+        catch (Exception e)
+        {
+            song.Fail(e);
+            _buffers.TryRemove(id, out _);
+        }
+    }
+
+    /// <summary>A song is all in: saved to disk if the cache keeps songs, and let go of when nothing needs it.</summary>
+    private void Done(SongBuffer song)
+    {
+        if (MaxCacheBytes > 0)
+        {
+            try
+            {
+                var path = Path.Combine(CacheDir, $"{song.VideoId}.{song.Extension}");
+                var part = path + ".part";
+                song.SaveTo(part);
+                File.Move(part, path, overwrite: true);
+                TrimCache(except: song.VideoId);
+            }
+            catch { /* the copy in memory still plays */ }
+        }
+        Release();
+    }
+
+    /// <summary>
+    /// Lets go of finished songs nothing needs any more: with the cache on, they're on disk; with it off,
+    /// only the playing and next songs stay in memory. Decoders keep their own song for as long as it plays.
+    /// </summary>
+    private void Release()
+    {
+        foreach (var (id, lazy) in _buffers)
+        {
+            if (!lazy.IsValueCreated || !lazy.Value.IsCompletedSuccessfully) continue;
+            var song = lazy.Value.Result;
+            if (!song.IsComplete) continue;
+            var needed = MaxCacheBytes <= 0 && (id == _current?.YouTubeId || id == _next?.YouTubeId);
+            if (!needed) _buffers.TryRemove(new(id, lazy));
+        }
+    }
+
+    /// <summary>Downloads bytes into the song, from where it stands up to <paramref name="end"/>, in pieces.</summary>
+    private async Task FetchAsync(string url, SongBuffer song, long end, string? agent, CancellationToken ct, Action? onProgress = null)
+    {
+        // Pieces of a few MB: YouTube slows down single requests for whole large files.
+        const long Piece = 4L << 20;
+        var chunk = new byte[64 * 1024];
+        while (song.Available < end)
+        {
+            var from = song.Available;
+            var to = Math.Min(end, from + Piece) - 1;
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(from, to);
+            if (agent != null) req.Headers.UserAgent.ParseAdd(agent);
+            using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            stall.CancelAfter(TimeSpan.FromSeconds(20));
+            using var resp = await _media.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, stall.Token);
+            if ((int)resp.StatusCode != 206 && !(from == 0 && resp.IsSuccessStatusCode))
+                throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
+            await using var body = await resp.Content.ReadAsStreamAsync(stall.Token);
+            int n;
+            while (song.Available <= to && (n = await body.ReadAsync(chunk, stall.Token)) > 0)
+            {
+                song.Append(chunk.AsSpan(0, (int)Math.Min(n, to + 1 - song.Available)));
+                stall.CancelAfter(TimeSpan.FromSeconds(20)); // a stall, not a slow connection, gives up
+                onProgress?.Invoke();
+            }
+            if (song.Available == from) throw new HttpRequestException("no data");
+        }
+    }
+
+    /// <summary>The quick address of a song's audio (the first megabyte only), looked up once an hour.</summary>
+    private Task<QuickStream?> QuickAsync(string videoId)
+    {
+        if (_quick.TryGetValue(videoId, out var hit) && DateTime.UtcNow - hit.At < QuickLife && !hit.Task.IsFaulted)
+            return hit.Task;
+        var task = LookUpQuickAsync(videoId);
+        _quick[videoId] = (task, DateTime.UtcNow);
+        if (_quick.Count > 300)
+            foreach (var old in _quick.Where(kv => DateTime.UtcNow - kv.Value.At > QuickLife).Select(kv => kv.Key).ToList())
+                _quick.TryRemove(old, out _);
+        return task;
+    }
+
+    private async Task<QuickStream?> LookUpQuickAsync(string videoId)
+    {
+        try
+        {
+            var body = "{\"videoId\":\"" + videoId + "\",\"contentCheckOk\":true,\"racyCheckOk\":true,\"context\":{\"client\":{" +
+                       "\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\",\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\"," +
+                       "\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\",\"hl\":\"en\",\"gl\":\"US\"}}}";
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            };
+            req.Headers.UserAgent.ParseAdd(QuickAgent);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            using var resp = await _media.SendAsync(req, timeout.Token);
+            var json = JsonNode.Parse(await resp.Content.ReadAsStringAsync(timeout.Token));
+            if ((string?)json?["playabilityStatus"]?["status"] != "OK") return null;
+            // The standard AAC file (itag 140), not its loudness-normalized twin.
+            var format = (json["streamingData"]?["adaptiveFormats"]?.AsArray() ?? [])
+                .Where(f => (int?)f?["itag"] == 140 && (string?)f["url"] != null && (bool?)f["isDrc"] != true)
+                .FirstOrDefault();
+            if (format == null || !long.TryParse((string?)format["contentLength"], out var length) || length <= 0) return null;
+            return new QuickStream((string)format["url"]!, length);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}

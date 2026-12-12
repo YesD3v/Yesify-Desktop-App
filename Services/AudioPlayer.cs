@@ -137,6 +137,14 @@ public sealed class AudioPlayer : IDisposable
         // Media Foundation decodes; PreciseSeekReader makes seeking exact (see there).
         Task.Run(() => new PreciseSeekReader(() => new MediaFoundationReader(path)));
 
+    /// <summary>The same for a song that may still be downloading: it starts on what's there.</summary>
+    public static Task<PreciseSeekReader> OpenAsync(AudioSource source)
+    {
+        if (source.Buffer is not { } song) return OpenAsync(source.Path!);
+        var closing = new CancellationTokenSource();
+        return Task.Run(() => new PreciseSeekReader(() => new StreamMediaFoundationReader(song.OpenRead(closing.Token))) { Closing = closing });
+    }
+
     /// <summary>Plays a file opened with <see cref="OpenAsync"/>; the player owns it from here.</summary>
     public void Play(PreciseSeekReader opened)
     {
@@ -264,6 +272,8 @@ public sealed class AudioPlayer : IDisposable
         _tap = null;
         if (output != null) output.PlaybackStopped -= OnPlaybackStopped;
         if (output == null && reader == null) return;
+        // A song still downloading: a decoder waiting for its next bytes lets go now, so the device can stop.
+        try { reader?.Closing?.Cancel(); } catch (ObjectDisposedException) { }
         // Stopping the device waits for its playback thread, and the decoder can only go once it's stopped:
         // done off the UI thread so skipping a song never stalls the window.
         Task.Run(() =>

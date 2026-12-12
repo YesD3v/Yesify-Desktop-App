@@ -17,8 +17,9 @@ using Yesify.Models;
 namespace Yesify.Services;
 
 /// <summary>
-/// Finds and downloads audio for tracks from YouTube via YoutubeExplode.
-/// Audio is cached on disk so replays and prefetched "next" tracks start instantly. The cache stays under
+/// Finds and downloads audio for tracks from YouTube via YoutubeExplode (see YouTubeService.Stream.cs for how
+/// songs start before they're downloaded). With the cache on, finished songs are kept on disk so replays start
+/// instantly and work offline; with it off, only the playing and next songs are kept, in memory. The cache stays under
 /// <see cref="MaxCacheBytes"/>: the playing and next songs are always kept, songs that were only prefetched
 /// or skipped go first, and songs played often and recently are kept longest.
 /// </summary>
@@ -138,6 +139,8 @@ public sealed partial class YouTubeService
 
     private static readonly TimeSpan StreamLinkLife = TimeSpan.FromHours(4);
     private readonly ConcurrentDictionary<string, (Task<IStreamInfo> Task, DateTime At)> _streams = new();
+    // Every MP4 audio stream of a looked-up video, to find the same file at another address.
+    private readonly ConcurrentDictionary<string, IReadOnlyList<IStreamInfo>> _audioLists = new();
     private readonly SemaphoreSlim _warmGate = new(2, 2);
 
     /// <summary>The best audio stream of a video (AAC first, which Media Foundation decodes), looked up once.</summary>
@@ -158,6 +161,9 @@ public sealed partial class YouTubeService
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var manifest = await _yt.Videos.Streams.GetManifestAsync(videoId, timeout.Token);
         var audio = manifest.GetAudioOnlyStreams().ToList();
+        _audioLists[videoId] = audio.Where(s => s.Container == Container.Mp4).ToList<IStreamInfo>();
+        if (_audioLists.Count > 300)
+            foreach (var old in _audioLists.Keys.Where(k => !_streams.ContainsKey(k)).ToList()) _audioLists.TryRemove(old, out _);
         // Media Foundation decodes AAC (mp4) natively; Opus/WebM is only a fallback.
         return audio.Where(s => s.Container == Container.Mp4).OrderByDescending(s => s.Bitrate).FirstOrDefault()
                ?? audio.OrderByDescending(s => s.Bitrate).FirstOrDefault()
@@ -177,8 +183,10 @@ public sealed partial class YouTubeService
             try
             {
                 var id = await VideoIdAsync(track, CancellationToken.None);
-                if (Directory.EnumerateFiles(CacheDir, id + ".*").Any(f => !f.EndsWith(".part") && !f.EndsWith(".tmp"))) return;
-                await StreamAsync(id);
+                if (CachedFile(id) != null || _buffers.ContainsKey(id)) return;
+                var full = StreamAsync(id); // slow: started now, it's often done by the time it's needed
+                await QuickAsync(id);
+                await full;
             }
             catch { /* best effort */ }
             finally { _warmGate.Release(); }
@@ -225,6 +233,8 @@ public sealed partial class YouTubeService
     public void NowPlaying(Track current, Track? next)
     {
         _current = current;
+        _next = next;
+        Release(); // songs in memory that are neither playing nor next
         if (current.YouTubeId != null)
         {
             lock (CacheLock)
@@ -260,7 +270,12 @@ public sealed partial class YouTubeService
         {
             await Task.Delay(TimeSpan.FromSeconds(2));
             if (generation != _prefetchGeneration) return; // another song started or the queue changed
-            try { await GetAudioFileAsync(track, CancellationToken.None); } catch { /* best effort */ }
+            try
+            {
+                var source = await GetAudioAsync(track, CancellationToken.None);
+                if (source.Buffer is { } song) await song.Completion;
+            }
+            catch { /* best effort */ }
         });
     }
     // ---------------------------------------------------------------- matching

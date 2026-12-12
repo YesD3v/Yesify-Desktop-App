@@ -57,7 +57,17 @@ public sealed partial class Track : ObservableObject
 }
 
 // Stored in settings.json by number; keep these values stable.
-public enum CollectionKind { Playlist = 1, Album = 2, YouTubePlaylist = 4, MusicAlbum = 8, MusicPlaylist = 16 }
+public enum CollectionKind
+{
+    Playlist = 1, Album = 2, YouTubePlaylist = 4, MusicAlbum = 8, MusicPlaylist = 16,
+    // Imported from other apps (Id: the page's address for Apple Music and SoundCloud, "deezer:123" for Deezer)
+    ApplePlaylist = 32, AppleAlbum = 64, SoundCloudPlaylist = 128, DeezerPlaylist = 256, DeezerAlbum = 512,
+}
+
+public static class CollectionKinds
+{
+    public static bool IsAlbum(this CollectionKind k) => k is CollectionKind.Album or CollectionKind.MusicAlbum or CollectionKind.AppleAlbum or CollectionKind.DeezerAlbum;
+}
 
 public sealed class PlaylistInfo
 {

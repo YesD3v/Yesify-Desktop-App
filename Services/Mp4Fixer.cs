@@ -23,21 +23,36 @@ public static class Mp4Fixer
             // The moov box sits in the first few KB of these files.
             var head = new byte[(int)Math.Min(fs.Length, 64 * 1024)];
             fs.ReadExactly(head);
-
-            var moov = Find(head, 0, head.Length, "moov");
-            if (moov < 0) return;
-            var trak = Find(head, moov + 8, End(head, moov), "trak");
-            if (trak < 0) return;
-            var edts = Find(head, trak + 8, End(head, trak), "edts");
-            if (edts < 0) return;
-
-            fs.Position = edts + 4;
+            if (EditList(head) is not { } at) return;
+            fs.Position = at + 4;
             fs.Write("free"u8);
         }
         catch
         {
             // Not an MP4 (e.g. WebM fallback) or the file is in use: leave it alone.
         }
+    }
+
+    /// <summary>The same, on the start of a song still in memory (before anything decodes it).</summary>
+    public static void RemoveEditList(Span<byte> head)
+    {
+        try
+        {
+            var copy = head[..Math.Min(head.Length, 64 * 1024)].ToArray();
+            if (EditList(copy) is { } at) "free"u8.CopyTo(head[(at + 4)..]);
+        }
+        catch { /* not an MP4 */ }
+    }
+
+    /// <summary>Where moov/trak/edts starts, if there is one.</summary>
+    private static int? EditList(byte[] head)
+    {
+        var moov = Find(head, 0, head.Length, "moov");
+        if (moov < 0) return null;
+        var trak = Find(head, moov + 8, End(head, moov), "trak");
+        if (trak < 0) return null;
+        var edts = Find(head, trak + 8, End(head, trak), "edts");
+        return edts < 0 ? null : edts;
     }
 
     private static int End(byte[] d, int box) =>

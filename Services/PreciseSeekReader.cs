@@ -50,6 +50,9 @@ public sealed class PreciseSeekReader : WaveStream
         _ring = new byte[(int)(ReplayWindow.TotalSeconds * _source.WaveFormat.AverageBytesPerSecond) / align * align];
     }
 
+    /// <summary>For a song still downloading: cancelled first when this closes, so a decoder waiting for data lets go.</summary>
+    public CancellationTokenSource? Closing { get; init; }
+
     public override WaveFormat WaveFormat => _source.WaveFormat;
     public override long Length => _source.Length;
 
@@ -200,6 +203,7 @@ public sealed class PreciseSeekReader : WaveStream
     {
         if (disposing)
         {
+            try { Closing?.Cancel(); } catch (ObjectDisposedException) { }
             CancelPrepare();
             _source.Dispose();
         }

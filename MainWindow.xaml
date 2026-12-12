@@ -325,9 +325,12 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
-        <!-- Loading ring for a play button (see the player bar): a light that sweeps round, with a soft pulse. -->
+        <!-- Loading ring for a play button (see the player bar): a light that sweeps round, with a soft pulse.
+             Only for slow starts: it stays hidden for the first 1.5 s of loading (most songs start well before),
+             then fades in. Nothing animates during the wait. -->
         <Style x:Key="LoadingRing" TargetType="Ellipse">
             <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Opacity" Value="0" />
             <Setter Property="StrokeThickness" Value="2.5" />
             <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
             <Setter Property="Visibility" Value="Collapsed" />
@@ -337,8 +340,8 @@
                     <Setter Property="Visibility" Value="Visible" />
                     <DataTrigger.EnterActions>
                         <BeginStoryboard x:Name="RingSpin">
-                            <Storyboard>
-                                <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.25" />
+                            <Storyboard BeginTime="0:0:1.5">
+                                <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.4" />
                                 <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(RotateTransform.Angle)"
                                                  From="0" To="360" Duration="0:0:0.9" RepeatBehavior="Forever" />
                                 <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(ScaleTransform.ScaleX)"
@@ -651,8 +654,8 @@
                         </StackPanel>
                     </ScrollViewer>
 
-                    <!-- Library (Liner-style): title and toolbar (filter chips, search, grid/list, Create playlist /
-                         Import), then the covers in rows, then matching songs. Virtualized: only the rows on screen
+                    <!-- Library (Liner-style): title and toolbar (filter chips, search, grid/list, Create playlist),
+                         then the covers in rows, then matching songs. Virtualized: only the rows on screen
                          exist, so hundreds of album tiles scroll smoothly and don't keep their pictures in memory.
                          The rows are cut to the page width by MainWindow (RebuildLibraryRows). -->
                     <ItemsControl x:Name="LibraryList" Grid.RowSpan="2" Focusable="False" local:SmoothScroll.IsEnabled="True"
@@ -681,7 +684,6 @@
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" MinWidth="12" />
                                             <ColumnDefinition Width="*" MaxWidth="260" />
-                                            <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
@@ -732,13 +734,6 @@
                                             <StackPanel Orientation="Horizontal">
                                                 <local:Icon Glyph="&#xE710;" FontSize="12" VerticalAlignment="Center" Margin="0,0,7,0" />
                                                 <TextBlock Text="Create playlist" VerticalAlignment="Center" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Button Grid.Column="5" Style="{StaticResource PillButton}" Margin="8,0,0,0" Height="34" Padding="14,0,16,0" FontSize="13"
-                                                Background="{DynamicResource GlassChipBrush}" Command="{Binding BeginImportCommand}" ToolTip="Import a Spotify or YouTube playlist">
-                                            <StackPanel Orientation="Horizontal">
-                                                <local:Icon Glyph="&#xE71B;" FontSize="13" VerticalAlignment="Center" Margin="0,0,7,0" />
-                                                <TextBlock Text="Import" VerticalAlignment="Center" />
                                             </StackPanel>
                                         </Button>
                                     </Grid>
@@ -839,6 +834,57 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel>
                             <TextBlock Style="{StaticResource PageTitle}" Text="Settings" />
+
+                            <!-- ======================== import: paste a link from another app -->
+                            <TextBlock Style="{StaticResource SettingsHeading}" local:TwoTone.Text="Import music" />
+                            <Border Style="{StaticResource SettingsCard}">
+                                <StackPanel>
+                                    <local:SettingRow Glyph="&#xE71B;" Title="Import a playlist, album or song" Detail="Copy its share link in one of these apps and paste it here." />
+                                    <Grid Margin="68,0,20,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="ImportBox" Style="{StaticResource InputBox}" Padding="38,0,12,0" Text="{Binding ImportText, UpdateSourceTrigger=PropertyChanged}">
+                                            <TextBox.InputBindings>
+                                                <KeyBinding Key="Enter" Command="{Binding ConfirmImportCommand}" />
+                                            </TextBox.InputBindings>
+                                        </TextBox>
+                                        <local:Icon Glyph="&#xE71B;" FontSize="14" Foreground="{DynamicResource SubtleTextBrush}" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                    Margin="14,0,0,0" IsHitTestVisible="False" />
+                                        <TextBlock Text="Paste a link" FontSize="14" Foreground="{DynamicResource FaintTextBrush}" Margin="39,0,0,0" VerticalAlignment="Center"
+                                                   IsHitTestVisible="False" TextTrimming="CharacterEllipsis">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Text, ElementName=ImportBox}" Value="">
+                                                            <Setter Property="Visibility" Value="Visible" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <Button Grid.Column="1" Style="{StaticResource AccentPillButton}" Margin="10,0,0,0" Height="40" Padding="22,0" Content="Import"
+                                                Command="{Binding ConfirmImportCommand}" IsEnabled="{Binding CanImport}" />
+                                    </Grid>
+                                    <TextBlock Margin="68,10,20,0" Text="{Binding ImportHint}" FontSize="12.5" LineHeight="17" Foreground="{DynamicResource SubtleTextBrush}" TextWrapping="Wrap" />
+                                    <WrapPanel Margin="68,12,20,12">
+                                        <Button Style="{StaticResource ChipButton}" Content="Spotify" Height="28" Padding="12,0" FontSize="12" Margin="0,0,6,6" IsHitTestVisible="False"
+                                                Tag="{Binding ImportService, Converter={StaticResource Equals}, ConverterParameter='Spotify'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="Apple Music" Height="28" Padding="12,0" FontSize="12" Margin="0,0,6,6" IsHitTestVisible="False"
+                                                Tag="{Binding ImportService, Converter={StaticResource Equals}, ConverterParameter='Apple Music'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="YouTube Music" Height="28" Padding="12,0" FontSize="12" Margin="0,0,6,6" IsHitTestVisible="False"
+                                                Tag="{Binding ImportService, Converter={StaticResource Equals}, ConverterParameter='YouTube Music'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="YouTube" Height="28" Padding="12,0" FontSize="12" Margin="0,0,6,6" IsHitTestVisible="False"
+                                                Tag="{Binding ImportService, Converter={StaticResource Equals}, ConverterParameter='YouTube'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="SoundCloud" Height="28" Padding="12,0" FontSize="12" Margin="0,0,6,6" IsHitTestVisible="False"
+                                                Tag="{Binding ImportService, Converter={StaticResource Equals}, ConverterParameter='SoundCloud'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="Deezer" Height="28" Padding="12,0" FontSize="12" Margin="0,0,6,6" IsHitTestVisible="False"
+                                                Tag="{Binding ImportService, Converter={StaticResource Equals}, ConverterParameter='Deezer'}" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
 
                             <!-- ======================== look -->
                             <TextBlock Style="{StaticResource SettingsHeading}" local:TwoTone.Text="Your look" />
@@ -1127,11 +1173,11 @@
                             <TextBlock Style="{StaticResource SettingsHeading}" local:TwoTone.Text="Storage and memory" />
                             <Border Style="{StaticResource SettingsCard}">
                                 <StackPanel>
-                                    <local:SettingRow Glyph="&#xE896;" Title="Downloaded audio" Detail="{Binding CacheSizeText, StringFormat={}{0} · keeps the songs you play most and the next one up}">
+                                    <local:SettingRow Glyph="&#xE896;" Title="Downloaded audio" Detail="{Binding CacheSizeText}">
                                         <Button Style="{StaticResource PillButton}" Content="Clear" Height="34" Padding="18,0" Background="{DynamicResource GlassChipBrush}" Command="{Binding ClearAudioCacheCommand}" />
                                     </local:SettingRow>
                                     <Border Style="{StaticResource RowLine}" />
-                                    <local:SettingRow Glyph="&#xEDA2;" Title="Keep up to" Detail="More means more songs start instantly and work offline">
+                                    <local:SettingRow Glyph="&#xEDA2;" Title="Keep up to" Detail="Off keeps nothing on disk. More lets the songs you replay start instantly and play offline">
                                         <StackPanel Orientation="Horizontal">
                                             <Slider Width="200" Style="{StaticResource ThinSlider}" Minimum="0" Maximum="{Binding CacheStepMax, Mode=OneTime}" Value="{Binding CacheStep}"
                                                     local:SliderDrag.WheelStep="1" VerticalAlignment="Center" ToolTip="Most songs to keep downloaded" />
@@ -1156,7 +1202,7 @@
                                 <StackPanel Margin="20,18">
                                     <TextBlock Text="A native music player for Windows. No account, no ads, unlimited skips, and nothing you play leaves this PC." FontSize="13" LineHeight="19" TextWrapping="Wrap" />
                                     <TextBlock FontSize="12.5" LineHeight="19" Foreground="{DynamicResource SubtleTextBrush}" Margin="0,10,0,0" TextWrapping="Wrap">
-                                        <Run Text="Music and browsing" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" /><Run Text=": YouTube Music (search, artists, albums, playlists, community playlists, Explore) and Spotify&apos;s public pages (playlists, albums, artists, Home&apos;s recommendations)." />
+                                        <Run Text="Music and browsing" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" /><Run Text=": YouTube Music (search, artists, albums, playlists, community playlists, Explore) and Spotify&apos;s public pages (playlists, albums, artists, Home&apos;s recommendations). Imports also read Apple Music&apos;s and SoundCloud&apos;s public pages and Deezer&apos;s public API." />
                                         <LineBreak />
                                         <Run Text="Audio" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" /><Run Text=": YouTube, matched to the exact song (explicit or clean, the right length)." />
                                         <LineBreak />
@@ -2061,36 +2107,6 @@
                         </Button>
                     </StackPanel>
                 </Grid>
-            </Border>
-            </Grid>
-        </Grid>
-
-        <!-- ============================================================ import playlist -->
-        <Grid Background="#80000000" Visibility="{Binding IsImporting, Converter={StaticResource BoolToVis}}"
-              MouseLeftButtonDown="ImportBackdrop_MouseDown">
-            <Grid Width="480" HorizontalAlignment="Center" VerticalAlignment="Center">
-            <Border local:Frost.Enabled="True" CornerRadius="14" />
-            <Border CornerRadius="14" Padding="26,22,26,24"
-                    Background="{DynamicResource SettingsCardBrush}" BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1"
-                    MouseLeftButtonDown="SettingsCard_MouseDown">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="40" ShadowDepth="8" Opacity="0.5" />
-                </Border.Effect>
-                <StackPanel>
-                    <TextBlock Text="Import Playlist" FontSize="22" FontWeight="Bold" />
-                    <TextBlock Text="Paste a link to a Spotify playlist or album, or a YouTube playlist. It's added to your library."
-                               TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource SubtleTextBrush}" Margin="0,8,0,16" />
-                    <TextBox Style="{StaticResource InputBox}" Text="{Binding ImportText, UpdateSourceTrigger=PropertyChanged}" IsVisibleChanged="FocusWhenShown">
-                        <TextBox.InputBindings>
-                            <KeyBinding Key="Enter" Command="{Binding ConfirmImportCommand}" />
-                            <KeyBinding Key="Escape" Command="{Binding CancelImportCommand}" />
-                        </TextBox.InputBindings>
-                    </TextBox>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-                        <Button Style="{StaticResource PillButton}" Content="Cancel" Command="{Binding CancelImportCommand}" Margin="0,0,10,0" />
-                        <Button Style="{StaticResource AccentPillButton}" Content="Import" Command="{Binding ConfirmImportCommand}" />
-                    </StackPanel>
-                </StackPanel>
             </Border>
             </Grid>
         </Grid>
