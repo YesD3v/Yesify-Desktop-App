@@ -1737,7 +1737,7 @@
                                 Foreground="{Binding Shuffle, Converter={StaticResource ActiveBrush}}" />
                         <Button Style="{StaticResource IconButton}" Content="&#xE892;" FontSize="17" Command="{Binding PreviousCommand}" Margin="8,0,0,0" ToolTip="Previous" />
                         <Grid Margin="12,0">
-                            <Button Style="{StaticResource PlayButton}" Content="{Binding IsPlaying, Converter={StaticResource PlayGlyph}}" Command="{Binding TogglePlayCommand}" ToolTip="Play / Pause" />
+                            <Button Style="{StaticResource PlayButton}" Tag="Player" Content="{Binding IsPlaying, Converter={StaticResource PlayGlyph}}" Command="{Binding TogglePlayCommand}" ToolTip="Play / Pause" />
                             <!-- Loading ring. The animation only exists while a song is loading: WPF keeps ticking
                                  "Forever" animations even on hidden elements, which costs CPU for nothing. -->
                             <!-- Loading: a comet of light sweeping round the play button, gently breathing.
@@ -1927,7 +1927,7 @@
                             <Button Style="{StaticResource IconButton}" Content="&#xE892;" FontSize="22" Width="52" Height="52" Margin="14,0,0,0" Command="{Binding PreviousCommand}" ToolTip="Previous"
                                     Foreground="{StaticResource TextBrush}" />
                             <Grid Margin="18,0">
-                                <Button Style="{StaticResource PlayButton}" Content="{Binding IsPlaying, Converter={StaticResource PlayGlyph}}" Width="64" Height="64" FontSize="24"
+                                <Button Style="{StaticResource PlayButton}" Tag="Player" Content="{Binding IsPlaying, Converter={StaticResource PlayGlyph}}" Width="64" Height="64" FontSize="24"
                                         Command="{Binding TogglePlayCommand}" ToolTip="Play / Pause" />
                                 <Ellipse Width="74" Height="74" Margin="-5" StrokeThickness="3.5" Style="{StaticResource LoadingRing}"> <!-- the margin keeps it out of layout: appearing used to grow the column and make it jump -->
                                     <Ellipse.RenderTransform>

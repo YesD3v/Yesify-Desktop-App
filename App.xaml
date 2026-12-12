@@ -371,9 +371,37 @@
                                         </LinearGradientBrush>
                                     </Ellipse.Fill>
                                 </Ellipse>
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <!-- The player's button while a song loads (Tag="Player"): grayed out, already showing
+                                     pause; the gray fades away once the song plays. -->
+                                <Ellipse x:Name="Loading" Fill="#FF77777D" Opacity="0" IsHitTestVisible="False" />
+                                <ContentPresenter x:Name="Glyph" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Grid>
                             <ControlTemplate.Triggers>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="Player" />
+                                        <Condition Binding="{Binding IsResolving}" Value="True" />
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter TargetName="Glyph" Property="Content" Value="&#xE769;" />
+                                    <MultiDataTrigger.EnterActions>
+                                        <BeginStoryboard>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="Loading" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.12" />
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </MultiDataTrigger.EnterActions>
+                                    <MultiDataTrigger.ExitActions>
+                                        <BeginStoryboard>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="Loading" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.5">
+                                                    <DoubleAnimation.EasingFunction>
+                                                        <QuadraticEase EasingMode="EaseOut" />
+                                                    </DoubleAnimation.EasingFunction>
+                                                </DoubleAnimation>
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </MultiDataTrigger.ExitActions>
+                                </MultiDataTrigger>
                                 <Trigger Property="IsMouseOver" Value="True">
                                     <Setter TargetName="Body" Property="RenderTransform">
                                         <Setter.Value>
