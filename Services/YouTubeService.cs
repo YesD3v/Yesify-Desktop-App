@@ -161,11 +161,21 @@ public sealed partial class YouTubeService
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var manifest = await _yt.Videos.Streams.GetManifestAsync(videoId, timeout.Token);
         var audio = manifest.GetAudioOnlyStreams().ToList();
-        _audioLists[videoId] = audio.Where(s => s.Container == Container.Mp4).ToList<IStreamInfo>();
+        _audioLists[videoId] = audio.ToList<IStreamInfo>();
         if (_audioLists.Count > 300)
             foreach (var old in _audioLists.Keys.Where(k => !_streams.ContainsKey(k)).ToList()) _audioLists.TryRemove(old, out _);
-        // Media Foundation decodes AAC (mp4) natively; Opus/WebM is only a fallback.
-        return audio.Where(s => s.Container == Container.Mp4).OrderByDescending(s => s.Bitrate).FirstOrDefault()
+        // The chosen quality: Opus (WebM, Windows decodes it) for High, the smallest Opus for Data saver,
+        // otherwise the standard AAC (mp4), which every Windows decodes.
+        var mp4 = audio.Where(s => s.Container == Container.Mp4).ToList();
+        var pick = Effective switch
+        {
+            AudioQuality.High => audio.Where(s => s.Container == Container.WebM).OrderByDescending(s => s.Bitrate).FirstOrDefault(),
+            AudioQuality.DataSaver => OpusDecoder.Value
+                ? audio.Where(s => s.Container == Container.WebM).OrderBy(s => s.Bitrate).FirstOrDefault()
+                : mp4.OrderBy(s => s.Bitrate).FirstOrDefault(),
+            _ => null,
+        };
+        return pick ?? mp4.OrderByDescending(s => s.Bitrate).FirstOrDefault()
                ?? audio.OrderByDescending(s => s.Bitrate).FirstOrDefault()
                ?? throw new InvalidOperationException("No audio stream available for this video.");
     }

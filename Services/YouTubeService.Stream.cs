@@ -29,7 +29,59 @@ public sealed partial class YouTubeService
     private const long StartBytes = 256 * 1024; // enough to open the song and play its first ~15 s
     private static readonly TimeSpan QuickLife = TimeSpan.FromHours(1);
 
-    private sealed record QuickStream(string Url, long Length);
+    private sealed record QuickStream(string Url, long Length, string Extension);
+
+    // ---------------------------------------------------------------- sound quality
+
+    private AudioQuality _quality = AudioQuality.Normal;
+
+    /// <summary>
+    /// Which of YouTube's audio files to play. High is Opus (~150 kbps, WebM), which needs Windows' Opus
+    /// decoder (built into Windows 10 and 11); without it, High plays like Normal. Songs already downloaded
+    /// play as they are.
+    /// </summary>
+    public AudioQuality Quality
+    {
+        get => _quality;
+        set
+        {
+            if (_quality == value) return;
+            _quality = value;
+            _streams.Clear(); // looked-up addresses were for the other file
+            _quick.Clear();
+        }
+    }
+
+    private AudioQuality Effective => _quality == AudioQuality.High && !OpusDecoder.Value ? AudioQuality.Normal : _quality;
+
+    /// <summary>YouTube's file for each quality: Opus 251 (~150 kbps), AAC 140 (128 kbps), Opus 249 (~50 kbps;
+    /// HE-AAC 139 without an Opus decoder).</summary>
+    private int Itag => Effective switch
+    {
+        AudioQuality.High => 251,
+        AudioQuality.DataSaver => OpusDecoder.Value ? 249 : 139,
+        _ => 140,
+    };
+
+    private static string ExtensionOf(IStreamInfo s) => s.Container == Container.Mp4 ? "m4a" : s.Container.Name;
+
+    /// <summary>Whether Windows can decode Opus (Media Foundation's "Microsoft Opus Audio Decoder MFT").</summary>
+    public static readonly Lazy<bool> OpusDecoder = new(() =>
+    {
+        try
+        {
+            NAudio.MediaFoundation.MediaFoundationApi.Startup();
+            foreach (var t in NAudio.MediaFoundation.MediaFoundationApi.EnumerateTransforms(NAudio.MediaFoundation.MediaFoundationTransformCategories.AudioDecoder))
+            {
+                var name = new StringBuilder(256);
+                try { t.GetString(NAudio.MediaFoundation.MediaFoundationAttributes.MFT_FRIENDLY_NAME_Attribute, name, name.Capacity, out _); }
+                catch { continue; }
+                if (name.ToString().Contains("Opus", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        }
+        catch { /* no Media Foundation details: assume not */ }
+        return false;
+    });
 
     private readonly ConcurrentDictionary<string, (Task<QuickStream?> Task, DateTime At)> _quick = new();
     private readonly ConcurrentDictionary<string, Lazy<Task<SongBuffer>>> _buffers = new();
@@ -87,7 +139,7 @@ public sealed partial class YouTubeService
         var quick = await QuickAsync(id);
         if (quick != null)
         {
-            var song = new SongBuffer(id, quick.Length, "m4a");
+            var song = new SongBuffer(id, quick.Length, quick.Extension);
             var playable = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             void Progress() { if (song.Available >= Math.Min(song.Length, StartBytes)) playable.TrySetResult(); }
             _ = Task.Run(async () =>
@@ -112,8 +164,9 @@ public sealed partial class YouTubeService
         // The usual way, streamed: playable once the first part is in.
         using var timeout = new CancellationTokenSource(DownloadTimeout);
         var stream = await full.WaitAsync(timeout.Token);
-        if (stream.Container != Container.Mp4) throw new NotSupportedException("not an MP4");
-        var whole = new SongBuffer(id, stream.Size.Bytes, "m4a");
+        if (stream.Container != Container.Mp4 && !(stream.Container == Container.WebM && OpusDecoder.Value))
+            throw new NotSupportedException("Windows can't decode this file");
+        var whole = new SongBuffer(id, stream.Size.Bytes, ExtensionOf(stream));
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = Task.Run(async () =>
         {
@@ -153,7 +206,7 @@ public sealed partial class YouTubeService
                         // The same file at the usual address: same size (YouTube also has louder-normalized
                         // copies of some songs, at the same bitrate but a different size).
                         var same = _audioLists.TryGetValue(id, out var all)
-                            ? all.FirstOrDefault(s => s.Container == Container.Mp4 && s.Size.Bytes == song.Length)
+                            ? all.FirstOrDefault(s => ExtensionOf(s) == song.Extension && s.Size.Bytes == song.Length)
                             : null;
                         if (same == null) throw new InvalidOperationException("YouTube doesn't offer the rest of this file");
                         // No time limit: a slow connection is fine, a stall gives up on its own.
@@ -267,12 +320,13 @@ public sealed partial class YouTubeService
             using var resp = await _media.SendAsync(req, timeout.Token);
             var json = JsonNode.Parse(await resp.Content.ReadAsStringAsync(timeout.Token));
             if ((string?)json?["playabilityStatus"]?["status"] != "OK") return null;
-            // The standard AAC file (itag 140), not its loudness-normalized twin.
-            var format = (json["streamingData"]?["adaptiveFormats"]?.AsArray() ?? [])
-                .Where(f => (int?)f?["itag"] == 140 && (string?)f["url"] != null && (bool?)f["isDrc"] != true)
-                .FirstOrDefault();
+            // The file for the chosen quality (AAC 140 if it's missing), not its loudness-normalized twin.
+            var formats = (json["streamingData"]?["adaptiveFormats"]?.AsArray() ?? [])
+                .Where(f => (string?)f?["url"] != null && (bool?)f!["isDrc"] != true).ToList();
+            var format = formats.FirstOrDefault(f => (int?)f!["itag"] == Itag) ?? formats.FirstOrDefault(f => (int?)f!["itag"] == 140);
             if (format == null || !long.TryParse((string?)format["contentLength"], out var length) || length <= 0) return null;
-            return new QuickStream((string)format["url"]!, length);
+            var extension = ((string?)format["mimeType"])?.StartsWith("audio/webm") == true ? "webm" : "m4a";
+            return new QuickStream((string)format["url"]!, length, extension);
         }
         catch
         {
@@ -280,3 +334,5 @@ public sealed partial class YouTubeService
         }
     }
 }
+
+public enum AudioQuality { High, Normal, DataSaver }

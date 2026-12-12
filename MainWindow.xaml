@@ -1121,6 +1121,63 @@
                             </Border>
 
                             <!-- ======================== sleep screen -->
+                            <!-- ======================== sound: equalizer (as on Android) and which of YouTube's files plays -->
+                            <TextBlock Style="{StaticResource SettingsHeading}" local:TwoTone.Text="Sound" />
+                            <Border Style="{StaticResource SettingsCard}">
+                                <StackPanel>
+                                    <local:SettingRow Glyph="&#xE9E9;" Title="Equalizer" Detail="{Binding EqDetail}">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Button Style="{StaticResource PillButton}" Content="Reset" Height="30" Padding="14,0" Margin="0,0,12,0" Command="{Binding ResetEqCommand}"
+                                                    Visibility="{Binding EqEnabled, Converter={StaticResource BoolToVis}}" />
+                                            <CheckBox Style="{StaticResource SwitchBox}" IsChecked="{Binding EqEnabled}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </local:SettingRow>
+                                    <WrapPanel Margin="68,0,20,4">
+                                        <Button Style="{StaticResource ChipButton}" Content="Flat" Height="30" Padding="13,0" FontSize="12.5" Margin="0,0,6,6"
+                                                Command="{Binding SetEqPresetCommand}" CommandParameter="Flat"
+                                                Tag="{Binding EqPreset, Converter={StaticResource Equals}, ConverterParameter='Flat'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="Bass boost" Height="30" Padding="13,0" FontSize="12.5" Margin="0,0,6,6"
+                                                Command="{Binding SetEqPresetCommand}" CommandParameter="Bass boost"
+                                                Tag="{Binding EqPreset, Converter={StaticResource Equals}, ConverterParameter='Bass boost'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="Treble boost" Height="30" Padding="13,0" FontSize="12.5" Margin="0,0,6,6"
+                                                Command="{Binding SetEqPresetCommand}" CommandParameter="Treble boost"
+                                                Tag="{Binding EqPreset, Converter={StaticResource Equals}, ConverterParameter='Treble boost'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="Vocal" Height="30" Padding="13,0" FontSize="12.5" Margin="0,0,6,6"
+                                                Command="{Binding SetEqPresetCommand}" CommandParameter="Vocal"
+                                                Tag="{Binding EqPreset, Converter={StaticResource Equals}, ConverterParameter='Vocal'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="Rock" Height="30" Padding="13,0" FontSize="12.5" Margin="0,0,6,6"
+                                                Command="{Binding SetEqPresetCommand}" CommandParameter="Rock"
+                                                Tag="{Binding EqPreset, Converter={StaticResource Equals}, ConverterParameter='Rock'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="Pop" Height="30" Padding="13,0" FontSize="12.5" Margin="0,0,6,6"
+                                                Command="{Binding SetEqPresetCommand}" CommandParameter="Pop"
+                                                Tag="{Binding EqPreset, Converter={StaticResource Equals}, ConverterParameter='Pop'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="Electronic" Height="30" Padding="13,0" FontSize="12.5" Margin="0,0,6,6"
+                                                Command="{Binding SetEqPresetCommand}" CommandParameter="Electronic"
+                                                Tag="{Binding EqPreset, Converter={StaticResource Equals}, ConverterParameter='Electronic'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="Acoustic" Height="30" Padding="13,0" FontSize="12.5" Margin="0,0,6,6"
+                                                Command="{Binding SetEqPresetCommand}" CommandParameter="Acoustic"
+                                                Tag="{Binding EqPreset, Converter={StaticResource Equals}, ConverterParameter='Acoustic'}" />
+                                        <Button Style="{StaticResource ChipButton}" Content="Late night" Height="30" Padding="13,0" FontSize="12.5" Margin="0,0,6,6"
+                                                Command="{Binding SetEqPresetCommand}" CommandParameter="Late night"
+                                                Tag="{Binding EqPreset, Converter={StaticResource Equals}, ConverterParameter='Late night'}" />
+                                    </WrapPanel>
+                                    <local:EqualizerGraph Margin="58,4,30,14" Gains="{Binding EqGains}" Accent="{DynamicResource AccentBrush}" IsActive="{Binding EqEnabled}" />
+                                    <Border Style="{StaticResource RowLine}" />
+                                    <local:SettingRow Glyph="&#xE8D6;" Title="Music quality" Detail="{Binding QualityDetail}">
+                                        <Border Style="{StaticResource Segments}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button Style="{StaticResource SegmentButton}" Content="High" Command="{Binding SetQualityCommand}" CommandParameter="high"
+                                                        Tag="{Binding Quality, Converter={StaticResource Equals}, ConverterParameter=high}" />
+                                                <Button Style="{StaticResource SegmentButton}" Content="Normal" Command="{Binding SetQualityCommand}" CommandParameter="normal"
+                                                        Tag="{Binding Quality, Converter={StaticResource Equals}, ConverterParameter=normal}" />
+                                                <Button Style="{StaticResource SegmentButton}" Content="Data saver" Command="{Binding SetQualityCommand}" CommandParameter="saver"
+                                                        Tag="{Binding Quality, Converter={StaticResource Equals}, ConverterParameter=saver}" />
+                                            </StackPanel>
+                                        </Border>
+                                    </local:SettingRow>
+                                </StackPanel>
+                            </Border>
+
                             <TextBlock Style="{StaticResource SettingsHeading}" local:TwoTone.Text="Sleep screen" />
                             <Border Style="{StaticResource SettingsCard}">
                                 <StackPanel>

@@ -157,7 +157,7 @@ public sealed class AudioPlayer : IDisposable
     private void StartOutput()
     {
         var reader = _reader!;
-        _tap = new SpectrumTap(reader.ToSampleProvider());
+        _tap = new SpectrumTap(new EqualizerProvider(reader.ToSampleProvider())); // Settings → Sound
         _volumeProvider = new VolumeSampleProvider(_tap) { Volume = Curve(_volume) };
         _counter = new OutputCounter(_volumeProvider, () => reader.CurrentTime);
         // Created on the UI thread, so PlaybackStopped is marshalled back to it.

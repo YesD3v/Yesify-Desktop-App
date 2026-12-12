@@ -152,3 +152,72 @@ public sealed record LibraryItem(LibraryItemKind Kind, string Title, string Subt
 }
 
 public enum RepeatMode { Off, All, One }
+
+/// <summary>
+/// Songs already in a playlist, to tell whether another one is the same song. The same song can come
+/// from Spotify, YouTube Music or YouTube, or from an album's standard and deluxe editions, each with
+/// its own id: those count as one when the title (without "(feat. ...)" or " - Remix"-style tags) is
+/// the same, an artist is shared and the lengths are within 2 seconds. Different versions of a song
+/// (a remix, a live take, a radio edit) have other lengths, so they stay apart.
+/// </summary>
+public sealed class SongSet
+{
+    private readonly HashSet<string> _ids = [];
+    private readonly Dictionary<string, List<Track>> _byTitle = [];
+
+    public SongSet(IEnumerable<Track> tracks)
+    {
+        foreach (var t in tracks) Add(t);
+    }
+
+    public bool Contains(Track t)
+    {
+        if (Ids(t).Any(_ids.Contains)) return true;
+        var title = BaseTitle(t.Title);
+        return title.Length > 0 && _byTitle.TryGetValue(title, out var list) && list.Any(o => SameSong(o, t));
+    }
+
+    public void Add(Track t)
+    {
+        foreach (var id in Ids(t)) _ids.Add(id);
+        var title = BaseTitle(t.Title);
+        if (title.Length == 0) return;
+        if (!_byTitle.TryGetValue(title, out var list)) _byTitle[title] = list = [];
+        list.Add(t);
+    }
+
+    private static IEnumerable<string> Ids(Track t)
+    {
+        yield return t.Key;
+        if (t.SpotifyId != null) yield return "sp:" + t.SpotifyId;
+        if (t.YouTubeId != null) yield return "yt:" + t.YouTubeId;
+    }
+
+    private static bool SameSong(Track a, Track b)
+    {
+        if (!ArtistsOf(a.Artist).Overlaps(ArtistsOf(b.Artist))) return false;
+        if (a.Duration <= TimeSpan.Zero || b.Duration <= TimeSpan.Zero) return true;
+        return Math.Abs((a.Duration - b.Duration).TotalSeconds) <= 2;
+    }
+
+    /// <summary>"Lift Off (feat. Beyoncé)" and "Lift Off" both give "liftoff".</summary>
+    public static string BaseTitle(string title)
+    {
+        var s = System.Text.RegularExpressions.Regex.Replace(title, @"[\(\[][^\)\]]*[\)\]]", " ");
+        var dash = s.IndexOf(" - ", StringComparison.Ordinal);
+        if (dash > 0) s = s[..dash];
+        return Letters(s);
+    }
+
+    private static HashSet<string> ArtistsOf(string artists) =>
+        System.Text.RegularExpressions.Regex.Split(artists, @",|&|\bfeat\.?|\bft\.?|\bwith\b| x ", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            .Select(Letters).Where(a => a.Length > 0).ToHashSet();
+
+    private static string Letters(string s)
+    {
+        var sb = new System.Text.StringBuilder(s.Length);
+        foreach (var c in s.Normalize(System.Text.NormalizationForm.FormD))
+            if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
+        return sb.ToString();
+    }
+}

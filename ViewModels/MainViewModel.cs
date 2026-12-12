@@ -54,6 +54,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _timer.Tick += (_, _) => Tick(); // started by SetUiVisible
 
         Tracks.CollectionChanged += (_, _) => { OnPropertyChanged(nameof(HasTracks)); RefreshViewMeta(); };
+        ApplySound();
+        if (!_settings.PlaylistsDeduped)
+        {
+            _library.RemoveDoubles(); // once: songs older versions added to a playlist twice
+            _settings.PlaylistsDeduped = true;
+            SaveSettings();
+        }
         RefreshSidebar();
         RestoreSession();
         RefreshQueue(); // the queue panel may be open from last time: fill it with the restored session

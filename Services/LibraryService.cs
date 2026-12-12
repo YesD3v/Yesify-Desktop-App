@@ -75,16 +75,41 @@ public sealed class LibraryService
     /// <summary>Adds songs, skipping ones already in the playlist. Returns how many were added.</summary>
     public int Add(UserPlaylist p, IEnumerable<Track> tracks)
     {
-        var have = p.Tracks.Select(t => t.Key).ToHashSet();
+        // The same song from another source (Spotify, YouTube Music) or another edition of its album counts too.
+        var have = new SongSet(p.Tracks);
         var added = 0;
         foreach (var t in tracks)
         {
-            if (!have.Add(t.Key)) continue;
+            if (have.Contains(t)) continue;
+            have.Add(t);
             p.Tracks.Add(Copy(t));
             added++;
         }
         if (added > 0) Save();
         return added;
+    }
+
+    /// <summary>
+    /// Removes songs that are in a playlist twice (see <see cref="SongSet"/>), keeping the first. Run once,
+    /// for playlists doubled up by older versions. Returns how many were removed.
+    /// </summary>
+    public int RemoveDoubles()
+    {
+        var removed = 0;
+        foreach (var p in _playlists)
+        {
+            var seen = new SongSet([]);
+            var kept = new List<Track>(p.Tracks.Count);
+            foreach (var t in p.Tracks)
+            {
+                if (seen.Contains(t)) { removed++; continue; }
+                seen.Add(t);
+                kept.Add(t);
+            }
+            p.Tracks = kept;
+        }
+        if (removed > 0) Save();
+        return removed;
     }
 
     public void RemoveAt(UserPlaylist p, int index)

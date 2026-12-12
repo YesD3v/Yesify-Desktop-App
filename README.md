@@ -38,6 +38,8 @@ No account, no Premium, no ads, no skip limits, no telemetry, no obfuscated code
 - **Import** (in Settings): paste a public playlist, album or song link from Spotify, Apple Music,
   YouTube Music, YouTube, SoundCloud or Deezer. Apple Music playlists come in up to their first 50 songs
   and SoundCloud playlists up to their first 5 (what those sites show visitors).
+- **Sound** (in Settings): an equalizer with presets and five bands you drag, and the music quality:
+  High (Opus, ~150 kbps), Normal (AAC, 128 kbps) or Data saver (Opus, ~50 kbps).
 - **Quick starts**: songs play in about half a second, straight from memory while they download. The
   audio cache can be turned **Off**, so nothing is kept on disk.
 - **Your own playlists** with a title, description, author and cover picture. Right-click any song to

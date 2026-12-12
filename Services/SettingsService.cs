@@ -11,9 +11,15 @@ public sealed class Settings
 {
     public double Volume { get; set; } = 0.8;
     public bool ShowLyrics { get; set; } = true;
+    /// <summary>Playlists doubled up by older versions (see LibraryService.RemoveDoubles) were cleaned.</summary>
+    public bool PlaylistsDeduped { get; set; }
     public bool ShowQueue { get; set; }
     public double RightPanelWidth { get; set; } = 340;
     // Most downloaded audio to keep, in MB (Settings → Storage).
+    /// <summary>Settings → Sound: the equalizer, and which of YouTube's audio files to play.</summary>
+    public bool EqEnabled { get; set; }
+    public List<double> EqGains { get; set; } = [0, 0, 0, 0, 0];
+    public string AudioQuality { get; set; } = "normal"; // high, normal, saver
     public long CacheLimitMb { get; set; } = 0; // songs stream from memory; the cache is for replays and offline
     // Show what's playing on Discord (Rich Presence).
     public bool DiscordRpc { get; set; } = true;
