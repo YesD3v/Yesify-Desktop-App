@@ -1298,16 +1298,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             // The song itself if it's downloaded, otherwise it plays as it arrives.
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             var source = await _youtube.GetAudioAsync(track, cts.Token);
             if (cts.IsCancellationRequested) return;
 
-            var opened = await AudioPlayer.OpenAsync(source);
+            var opened = await AudioPlayer.OpenAsync(source, cts.Token);
             if (cts.IsCancellationRequested)
             {
                 opened.Dispose(); // skipped again while it opened
                 return;
             }
             _player.Play(opened);
+            if (clock.ElapsedMilliseconds > 3000)
+                Log.Warn("play", $"\"{track.Title}\" ({track.YouTubeId}) took {clock.ElapsedMilliseconds} ms to start ({(source.Buffer != null ? "streamed" : "file")})");
             _listenTrack = track;
             if (ReferenceEquals(track, _resumeTrack) && _resumeAt > TimeSpan.FromSeconds(1))
                 _player.Seek(_resumeAt); // continuing the restored session
@@ -1327,6 +1330,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         catch (Exception ex)
         {
             if (cts.IsCancellationRequested) return;
+            Log.Warn("play", $"\"{track.Title}\" ({track.YouTubeId}) couldn't play: {Log.Describe(ex)}");
             await SkipBrokenTrackAsync(ex.Message);
         }
         finally
@@ -1348,6 +1352,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _player.Stop();
             IsPlaying = false;
             StatusText = "Several songs in a row couldn't play. Check your internet connection, then press play.";
+            Log.Error("play", "stopped: 5 songs in a row couldn't play");
             _failures = 0;
             return;
         }

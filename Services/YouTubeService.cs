@@ -156,9 +156,39 @@ public sealed partial class YouTubeService
         return task;
     }
 
+    /// <summary>
+    /// Looks the audio up, trying again after a short pause when YouTube refuses or times out (it does,
+    /// now and then, for a minute): three tries in all. A video YouTube won't play at all isn't retried.
+    /// </summary>
     private async Task<IStreamInfo> LookUpStreamAsync(string videoId)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var stream = await LookUpStreamOnceAsync(videoId);
+                if (attempt > 1 || clock.ElapsedMilliseconds > 8000)
+                    Log.Info("youtube", $"lookup {videoId} took {clock.ElapsedMilliseconds} ms ({attempt} tries)");
+                return stream;
+            }
+            catch (Exception e) when (attempt < 3 && e is not (YoutubeExplode.Exceptions.VideoUnplayableException or InvalidOperationException))
+            {
+                Log.Warn("youtube", $"lookup {videoId} failed, try {attempt} of 3: {Log.Describe(e)}");
+                await Task.Delay(attempt == 1 ? 700 : 2500);
+            }
+            catch (Exception e)
+            {
+                Log.Error("youtube", $"lookup {videoId} gave up after {attempt} tries, {clock.ElapsedMilliseconds} ms", e);
+                throw;
+            }
+        }
+    }
+
+    private async Task<IStreamInfo> LookUpStreamOnceAsync(string videoId)
+    {
+        using var busy = Log.Busy("youtube lookup");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var manifest = await _yt.Videos.Streams.GetManifestAsync(videoId, timeout.Token);
         var audio = manifest.GetAudioOnlyStreams().ToList();
         _audioLists[videoId] = audio.ToList<IStreamInfo>();

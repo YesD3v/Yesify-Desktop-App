@@ -81,6 +81,18 @@ public partial class App : Application
             return;
         }
 
+        // The local diagnostic log (Services/Log.cs): crashes, and what the worker threads are doing.
+        Log.Info("app", $"started {System.Reflection.Assembly.GetExecutingAssembly().GetName().Version} on {Environment.OSVersion.VersionString}");
+        Log.WatchThreads();
+        // Start enough shared workers at once for a burst (a page of covers, a song opening): by default .NET
+        // adds about one a second past the number of cores, so a burst of waiting jobs took minutes to clear
+        // and covers and songs stalled together. Workers are only made when needed and retire when idle.
+        ThreadPool.GetMinThreads(out var workers, out var io);
+        ThreadPool.SetMinThreads(Math.Max(workers, 64), io);
+        DispatcherUnhandledException += (_, ev) => { Log.Crash("ui", ev.Exception); Log.Flush(); };
+        AppDomain.CurrentDomain.UnhandledException += (_, ev) => { if (ev.ExceptionObject is Exception ex) Log.Crash("app", ex); Log.Flush(); };
+        TaskScheduler.UnobservedTaskException += (_, ev) => Log.Warn("task", "unobserved: " + Log.Describe(ev.Exception));
+
         _vm = new MainViewModel();
         _look = new LookController(_vm, Resources);
         _vm.MiniPlayerRequested += ShowMiniPlayer;
@@ -249,6 +261,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        Log.Info("app", "exit");
+        Log.Flush();
         _tray?.Dispose();
         _singleInstance?.ReleaseMutex();
         _singleInstance?.Dispose();

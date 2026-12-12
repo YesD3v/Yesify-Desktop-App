@@ -135,14 +135,30 @@ public sealed class AudioPlayer : IDisposable
     /// </summary>
     public static Task<PreciseSeekReader> OpenAsync(string path) =>
         // Media Foundation decodes; PreciseSeekReader makes seeking exact (see there).
-        Task.Run(() => new PreciseSeekReader(() => new MediaFoundationReader(path)));
+        Task.Run(() => { using var busy = Log.Busy("song open"); return new PreciseSeekReader(_ => new MediaFoundationReader(path)); });
 
     /// <summary>The same for a song that may still be downloading: it starts on what's there.</summary>
-    public static Task<PreciseSeekReader> OpenAsync(AudioSource source)
+    /// <param name="skipped">Cancelled when the song is skipped before it opened: its waits end at once.</param>
+    public static Task<PreciseSeekReader> OpenAsync(AudioSource source, CancellationToken skipped = default)
     {
         if (source.Buffer is not { } song) return OpenAsync(source.Path!);
         var closing = new CancellationTokenSource();
-        return Task.Run(() => new PreciseSeekReader(() => new StreamMediaFoundationReader(song.OpenRead(closing.Token))) { Closing = closing });
+        var registration = skipped.Register(() => { try { closing.Cancel(); } catch (ObjectDisposedException) { } });
+        // On a thread of its own, not one of the shared workers: opening reads the song's start, and while
+        // a download is stuck those reads wait. On shared workers, a few skips during a YouTube hiccup used
+        // to tie them all up, and covers stopped loading too.
+        return Task.Factory.StartNew(() =>
+        {
+            using var busy = Log.Busy("song open");
+            try
+            {
+                return new PreciseSeekReader(token => new StreamMediaFoundationReader(song.OpenRead(token)), closing);
+            }
+            finally
+            {
+                registration.Dispose();
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     /// <summary>Plays a file opened with <see cref="OpenAsync"/>; the player owns it from here.</summary>
@@ -276,11 +292,12 @@ public sealed class AudioPlayer : IDisposable
         try { reader?.Closing?.Cancel(); } catch (ObjectDisposedException) { }
         // Stopping the device waits for its playback thread, and the decoder can only go once it's stopped:
         // done off the UI thread so skipping a song never stalls the window.
-        Task.Run(() =>
+        Task.Factory.StartNew(() =>
         {
+            using var busy = Log.Busy("song close");
             if (output != null) Close(output);
             reader?.Dispose();
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     /// <summary>

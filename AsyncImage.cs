@@ -219,12 +219,16 @@ public static class AsyncImage
         {
             return await Task.Run(async () =>
             {
+                using var busy = Yesify.Services.Log.Busy("covers");
                 await using var file = await OpenAsync(url);
                 return (ImageSource)Decode(file, width);
             });
         }
-        catch
+        catch (Exception e)
         {
+            // By host, so one cover server having trouble shows as one line (repeats are counted).
+            var host = Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme.StartsWith("http") ? u.Host : "local file";
+            Yesify.Services.Log.Warn("covers", $"{host}: {Yesify.Services.Log.Describe(e)}");
             return null;
         }
     }

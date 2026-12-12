@@ -121,8 +121,9 @@ public sealed partial class YouTubeService
             _buffers.TryRemove(new(id, lazy));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch
+        catch (Exception e)
         {
+            Log.Warn("songs", $"{id}: streaming failed, downloading it whole instead: {Log.Describe(e)}");
             _buffers.TryRemove(new(id, lazy));
         }
         // Not an MP4 (rare: some videos only have WebM audio) or the quick way failed: the old way, a file.
@@ -148,8 +149,9 @@ public sealed partial class YouTubeService
                 {
                     await FetchAsync(quick.Url, song, Math.Min(quick.Length, QuickLimit), QuickAgent, CancellationToken.None, Progress);
                 }
-                catch
+                catch (Exception e)
                 {
+                    Log.Warn("songs", $"{id}: the quick part stopped at {song.Available / 1024} KB: {Log.Describe(e)}");
                     _quick.TryRemove(id, out _); // the rest, or all of it, comes from the usual address
                 }
                 await FinishAsync(song, id, Progress); // from wherever the quick part stopped
@@ -180,6 +182,7 @@ public sealed partial class YouTubeService
             }
             catch (Exception e)
             {
+                Log.Error("songs", $"{id}: download failed at {whole.Available / 1024} of {whole.Length / 1024} KB", e);
                 _streams.TryRemove(id, out _);
                 whole.Fail(e);
                 started.TrySetException(e);
@@ -213,15 +216,19 @@ public sealed partial class YouTubeService
                         await FetchAsync(same.Url, song, song.Length, null, CancellationToken.None, progress);
                         break;
                     }
-                    catch (Exception) when (attempt == 0)
+                    catch (Exception e) when (attempt < 2)
                     {
-                        _streams.TryRemove(id, out _); // an expired or failed lookup: once more, afresh
+                        // An expired or failed lookup: again, afresh, after a pause (YouTube's hiccups pass).
+                        Log.Warn("songs", $"{id}: the rest of the song failed at {song.Available / 1024} of {song.Length / 1024} KB, try {attempt + 1} of 3: {Log.Describe(e)}");
+                        _streams.TryRemove(id, out _);
+                        await Task.Delay(attempt == 0 ? 1000 : 3000);
                     }
                 }
             Done(song);
         }
         catch (Exception e)
         {
+            Log.Error("songs", $"{id}: gave up at {song.Available / 1024} of {song.Length / 1024} KB", e);
             song.Fail(e);
             _buffers.TryRemove(id, out _);
         }
@@ -319,7 +326,11 @@ public sealed partial class YouTubeService
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
             using var resp = await _media.SendAsync(req, timeout.Token);
             var json = JsonNode.Parse(await resp.Content.ReadAsStringAsync(timeout.Token));
-            if ((string?)json?["playabilityStatus"]?["status"] != "OK") return null;
+            if ((string?)json?["playabilityStatus"]?["status"] is var status && status != "OK")
+            {
+                Log.Warn("youtube", $"quick lookup {videoId}: {(int)resp.StatusCode}, {status ?? "no answer"} {(string?)json?["playabilityStatus"]?["reason"]}");
+                return null;
+            }
             // The file for the chosen quality (AAC 140 if it's missing), not its loudness-normalized twin.
             var formats = (json["streamingData"]?["adaptiveFormats"]?.AsArray() ?? [])
                 .Where(f => (string?)f?["url"] != null && (bool?)f!["isDrc"] != true).ToList();
@@ -328,8 +339,9 @@ public sealed partial class YouTubeService
             var extension = ((string?)format["mimeType"])?.StartsWith("audio/webm") == true ? "webm" : "m4a";
             return new QuickStream((string)format["url"]!, length, extension);
         }
-        catch
+        catch (Exception e)
         {
+            Log.Warn("youtube", $"quick lookup {videoId} failed: {Log.Describe(e)}");
             return null;
         }
     }

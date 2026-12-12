@@ -61,6 +61,7 @@ public sealed class CoverService
             _dirty = true;
             track.ImageUrl = url;
         }
-        catch { /* a missing cover isn't worth an error */ }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { Log.Warn("covers", "Spotify cover lookup: " + Log.Describe(e)); } // a missing cover isn't worth more
     }
 }

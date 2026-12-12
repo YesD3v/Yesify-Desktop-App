@@ -25,7 +25,7 @@ public sealed class PreciseSeekReader : WaveStream
     private static readonly TimeSpan InlineForward = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan ReplayWindow = TimeSpan.FromSeconds(12);
 
-    private readonly Func<WaveStream> _open;
+    private readonly Func<CancellationToken, WaveStream> _open;
     private readonly byte[] _scratch = new byte[64 * 1024];
     private WaveStream _source;
 
@@ -41,17 +41,22 @@ public sealed class PreciseSeekReader : WaveStream
     private CancellationTokenSource? _prepareCts;
     private long _preparedTarget = -1;
 
-    /// <param name="open">Opens a fresh decoder positioned at the start.</param>
-    public PreciseSeekReader(Func<WaveStream> open)
+    /// <param name="open">
+    /// Opens a fresh decoder positioned at the start. For a song still downloading, the token ends the
+    /// decoder's waits for data: when the song closes, or when a newer seek replaces this one.
+    /// </param>
+    /// <param name="closing">Cancelled first when this closes (a song still downloading).</param>
+    public PreciseSeekReader(Func<CancellationToken, WaveStream> open, CancellationTokenSource? closing = null)
     {
         _open = open;
-        _source = open();
+        Closing = closing;
+        _source = open(closing?.Token ?? CancellationToken.None);
         var align = _source.WaveFormat.BlockAlign;
         _ring = new byte[(int)(ReplayWindow.TotalSeconds * _source.WaveFormat.AverageBytesPerSecond) / align * align];
     }
 
     /// <summary>For a song still downloading: cancelled first when this closes, so a decoder waiting for data lets go.</summary>
-    public CancellationTokenSource? Closing { get; init; }
+    public CancellationTokenSource? Closing { get; }
 
     public override WaveFormat WaveFormat => _source.WaveFormat;
     public override long Length => _source.Length;
@@ -138,10 +143,16 @@ public sealed class PreciseSeekReader : WaveStream
         }
 
         Interlocked.Exchange(ref _preparedTarget, target);
-        var cts = _prepareCts = new CancellationTokenSource();
-        _prepared = Task.Run(() =>
+        // Tied to the song closing too, and cancelled when another seek replaces this one: a decoder waiting
+        // for bytes that haven't downloaded yet stops waiting at once instead of holding on for a minute.
+        var cts = _prepareCts = Closing != null ? CancellationTokenSource.CreateLinkedTokenSource(Closing.Token) : new CancellationTokenSource();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        // On a thread of its own, not one of the shared workers (they also load covers and pages): it can
+        // wait on the download for a while.
+        _prepared = Task.Factory.StartNew(() =>
         {
-            var reader = _open();
+            using var busy = Log.Busy("seek");
+            var reader = _open(cts.Token);
             try
             {
                 var scratch = new byte[64 * 1024];
@@ -153,6 +164,8 @@ public sealed class PreciseSeekReader : WaveStream
                     if (n <= 0) break;
                     p += n;
                 }
+                if (clock.ElapsedMilliseconds > 5000)
+                    Log.Info("songs", $"a seek waited {clock.ElapsedMilliseconds} ms for the song to download that far");
                 return reader;
             }
             catch
@@ -160,7 +173,7 @@ public sealed class PreciseSeekReader : WaveStream
                 reader.Dispose();
                 throw;
             }
-        }, cts.Token);
+        }, cts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     // Appends freshly decoded bytes to the replay buffer.

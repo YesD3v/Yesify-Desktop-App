@@ -47,6 +47,7 @@ public static class CoverColors
             var bytes = await ReadAsync(url);
             var result = await Task.Run(() =>
             {
+                using var busy = Log.Busy("cover colors");
                 var (pixels, w, h) = Decode(bytes, 48);
                 var (a, b, all) = Average(pixels, w, h);
                 return new Backdrop(BlurredImage(bytes, 64), Tune(a, vivid: true), Tune(b, vivid: true), Tune(all, vivid: true),
