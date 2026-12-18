@@ -18,16 +18,40 @@ public sealed class SongBuffer
     private long _have;
     private Exception? _error;
 
-    public SongBuffer(string videoId, long length, string extension)
+    /// <param name="seconds">How long the song is (0 if unknown).</param>
+    public SongBuffer(string videoId, long length, string extension, double seconds = 0)
     {
         VideoId = videoId;
         Extension = extension;
+        Seconds = seconds > 1 ? seconds : length / 16000.0; // about 128 kbps
         _data = new byte[length];
     }
 
     public string VideoId { get; }
     public string Extension { get; }
     public long Length => _data.Length;
+    public double Seconds { get; }
+
+    /// <summary>Bytes in one second of music.</summary>
+    public double PerSecond => Length / Seconds;
+
+    /// <summary>How fast it's arriving, in bytes a second (0 until that's known).</summary>
+    public double Speed { get => Volatile.Read(ref _speed); set => Volatile.Write(ref _speed, value); }
+    private double _speed;
+
+    /// <summary>It has started: running dry from here on is a pause in the music.</summary>
+    public volatile bool Playing;
+
+    /// <summary>
+    /// Whether playing from <paramref name="at"/> can go on to the end without catching up with the download:
+    /// what's missing arrives (at the speed measured, less a fifth to be safe) before the music gets there.
+    /// </summary>
+    public bool WillLast(long at)
+    {
+        var have = Available;
+        if (have >= Length) return true;
+        return Speed > 0 && (Length - have) / (Speed * 0.8) <= (Length - at) / PerSecond;
+    }
     public long Available => Interlocked.Read(ref _have);
     public bool IsComplete => Available == Length;
 
@@ -60,9 +84,11 @@ public sealed class SongBuffer
             Monitor.PulseAll(_gate);
         }
         _done.TrySetException(error);
+        _ = _done.Task.Exception; // it's in the log; not everyone waits for the end
     }
 
     public bool Failed => _error != null;
+    public Exception? Error => _error;
 
     /// <summary>Writes the finished song to a file (for the cache).</summary>
     public void SaveTo(string path)
@@ -127,8 +153,14 @@ public sealed class SongBuffer
                     _position += want;
                     return want;
                 }
-                // Far ahead of the download (a long stall, or it failed): hand over what there is, then end.
-                if (!song.WaitFor(_position + want, closed, TimeSpan.FromSeconds(60)))
+                // (Media Foundation asks for 256 KB at a time and takes anything less for the end of the file, so it
+                // can't be handed what's there so far.)
+                // Caught up with the download. Once playing, wait for a few seconds of music rather than the next
+                // crumb: one short pause instead of many. A long stall, or a failed download: hand over what
+                // there is, then end.
+                var until = _position + want;
+                if (song.Playing && !song.WillLast(_position)) until = Math.Min(length, until + (long)(song.PerSecond * 8));
+                if (!song.WaitFor(until, closed, TimeSpan.FromSeconds(60)))
                     want = (int)Math.Max(0, Math.Min(want, song.Available - _position));
                 if (want == 0) return 0;
             }

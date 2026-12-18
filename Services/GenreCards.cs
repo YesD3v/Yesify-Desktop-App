@@ -92,35 +92,78 @@ public static partial class MixCovers
             pictures = ["\U0001F4BF"];
             hue = name.Aggregate(17, (h, c) => (h * 31 + c) & 0xFFFF) % 360;
         }
-        var light = PictureLight(pictures);
+        if (GenreDynamic) hue = -1; // colored where it's shown
+        var named = GenreNames || !GenreIcons; // one of the two, or nobody could tell what it is
+        if (!GenreDots) return PlainGenre(title, GenreIcons ? Shape(pictures!) : null, hue, named);
+        var light = GenreIcons ? PictureLight(pictures!, middle: !named) : Ripples(name);
         return Paint((x, y) => light[y * CardColumns + x], CardColumns, CardRows, CardWidth, CardHeight, hue,
             // The dots step back behind the letters, less so under the picture on the right.
-            dim: (u, v) => 1 - 0.5 * Math.Clamp((v - 0.5) / 0.3, 0, 1) * (1 - 0.65 * Math.Clamp((u - 0.5) / 0.3, 0, 1)),
-            shade: (u, v) => 0.6 * Math.Clamp((v - 0.4) / 0.6, 0, 1) * (1 - 0.45 * Math.Clamp((u - 0.45) / 0.4, 0, 1)),
-            dc =>
-            {
-                var lines = BreakLines(title.ToUpperInvariant(), 3, lines => Math.Min(Math.Min(60, 500.0 / lines.Max(l => l.Length)), 168.0 / lines.Count)).Split('\n');
-                const double left = 34, stretch = 1.3;
-                var widest = lines.Max(l => Letters(l, 100, stretch).Bounds.Width);
-                var size = Math.Min(60, 100 * (CardWidth - 2 * left) / widest);
-                var y = CardHeight - 36.0;
-                foreach (var line in lines.Reverse())
-                {
-                    var g = Letters(line, size, stretch);
-                    dc.PushTransform(new TranslateTransform(left - g.Bounds.Left, y));
-                    dc.DrawGeometry(Brushes.White, null, g);
-                    dc.Pop();
-                    y -= size * 0.9;
-                }
-            });
+            dim: (u, v) => !named ? 1 : 1 - 0.5 * Math.Clamp((v - 0.5) / 0.3, 0, 1) * (1 - 0.65 * Math.Clamp((u - 0.5) / 0.3, 0, 1)),
+            shade: (u, v) => !named ? 0 : 0.6 * Math.Clamp((v - 0.4) / 0.6, 0, 1) * (1 - 0.45 * Math.Clamp((u - 0.45) / 0.4, 0, 1)),
+            dc => { if (named) GenreName(dc, L.T(title)); });
+    }
+
+    /// <summary>Dots without a picture: rings spreading from the corner, each genre's a little different.</summary>
+    private static double[] Ripples(string name)
+    {
+        var seed = name.Aggregate(7, (h, c) => (h * 31 + c) & 0xFFFF);
+        double cx = 0.62 + seed % 5 * 0.08, cy = 0.1 + seed / 5 % 4 * 0.08, wide = 15 + seed / 20 % 6 * 2;
+        var light = new double[CardColumns * CardRows];
+        for (var y = 0; y < CardRows; y++)
+        for (var x = 0; x < CardColumns; x++)
+        {
+            double dx = (x + 0.5) / CardColumns - cx, dy = ((y + 0.5) / CardRows - cy) * CardRows / CardColumns;
+            var away = Math.Sqrt(dx * dx + dy * dy);
+            light[y * CardColumns + x] = Math.Clamp((0.5 + 0.5 * Math.Cos(away * wide * Math.PI / 2)) * (0.95 - 1.1 * away), 0.04, 1);
+        }
+        return light;
+    }
+
+    /// <summary>Without the dots: a plain card in the genre's color, with its picture, its name, or both.</summary>
+    private static BitmapSource PlainGenre(string title, PathGeometry? picture, double hue, bool named) => Render(CardWidth, CardHeight, dc =>
+    {
+        Color Tone(double s, double l) => CoverColors.FromHsl(Math.Max(0, hue), hue < 0 ? 0 : s, l);
+        dc.DrawRectangle(new LinearGradientBrush(Tone(0.62, 0.46), Tone(0.7, 0.2), 50), null, new Rect(0, 0, CardWidth, CardHeight));
+        if (picture != null)
+        {
+            var b = picture.Bounds;
+            // In the corner over the name, or big in the middle by itself.
+            var scale = Math.Min(CardHeight * (named ? 0.4 : 0.62) / b.Height, CardWidth * (named ? 0.34 : 0.6) / b.Width);
+            dc.PushTransform(named ? new TranslateTransform(CardWidth - 40 - b.Width * scale / 2, 34 + b.Height * scale / 2) : new TranslateTransform(CardWidth / 2.0, CardHeight / 2.0));
+            dc.PushTransform(new ScaleTransform(scale, scale));
+            dc.PushTransform(new TranslateTransform(-b.X - b.Width / 2, -b.Y - b.Height / 2));
+            dc.DrawGeometry(new SolidColorBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF)), null, picture);
+            dc.Pop();
+            dc.Pop();
+            dc.Pop();
+        }
+        if (named) GenreName(dc, L.T(title));
+    });
+
+    private static void GenreName(DrawingContext dc, string title)
+    {
+        var lines = BreakLines(title.ToUpperInvariant(), 3, lines => Math.Min(Math.Min(60, 500.0 / lines.Max(l => l.Length)), 168.0 / lines.Count)).Split('\n');
+        const double left = 34, stretch = 1.3;
+        var widest = lines.Max(l => Letters(l, 100, stretch).Bounds.Width);
+        var size = Math.Min(60, 100 * (CardWidth - 2 * left) / widest);
+        var y = CardHeight - 36.0;
+        foreach (var line in lines.Reverse())
+        {
+            var g = Letters(line, size, stretch);
+            dc.PushTransform(new TranslateTransform(left - g.Bounds.Left, y));
+            dc.DrawGeometry(Brushes.White, null, g);
+            dc.Pop();
+            y -= size * 0.9;
+        }
     }
 
     /// <summary>
     /// How bright each dot of a card is: the picture's lines bright, its inside half bright, with a soft glow
     /// behind it.
     /// </summary>
-    private static double[] PictureLight(string[] pictures)
+    private static double[] PictureLight(string[] pictures, bool middle)
     {
+        double atX = middle ? 0.5 : 0.71, atY = middle ? 0.5 : 0.44;
         const int fine = 8; // each dot is averaged from 8 x 8 pixels
         const int w = CardColumns * fine, h = CardRows * fine;
         var shape = Shape(pictures);
@@ -130,7 +173,7 @@ public static partial class MixCovers
             dc.DrawRectangle(Brushes.Black, null, new Rect(0, 0, w, h));
             var b = shape.Bounds;
             var scale = Math.Min(h * 0.82 / b.Height, w * 0.56 / b.Width);
-            dc.PushTransform(new TranslateTransform(w * 0.71, h * 0.44));
+            dc.PushTransform(new TranslateTransform(w * atX, h * atY));
             dc.PushTransform(new RotateTransform(-7));
             dc.PushTransform(new ScaleTransform(scale, scale));
             dc.PushTransform(new TranslateTransform(-b.X - b.Width / 2, -b.Y - b.Height / 2));
@@ -151,7 +194,7 @@ public static partial class MixCovers
             for (var j = 0; j < fine; j++)
             for (var i = 0; i < fine; i++)
                 sum += px[((y * fine + j) * w + x * fine + i) * 4];
-            double dx = (x + 0.5) / CardColumns - 0.71, dy = ((y + 0.5) / CardRows - 0.44) * 0.62;
+            double dx = (x + 0.5) / CardColumns - atX, dy = ((y + 0.5) / CardRows - atY) * 0.62;
             var glow = 0.17 * Math.Exp(-(dx * dx + dy * dy) / 0.09);
             light[y * CardColumns + x] = Math.Clamp(0.03 + glow + sum / (fine * fine * 255), 0, 1);
         }

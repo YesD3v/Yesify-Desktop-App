@@ -14,7 +14,7 @@ namespace Yesify.ViewModels;
 
 public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
-    private const string SettingsFile = "settings.json";
+    internal const string SettingsFile = "settings.json";
 
     private readonly Settings _settings = Storage.Load<Settings>(SettingsFile);
     private readonly SpotifyEmbedService _spotify = new();
@@ -43,18 +43,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // Before the audio service starts: it trims the cache to this limit as it starts.
         YouTubeService.MaxCacheBytes = Math.Max(0, _settings.CacheLimitMb) * 1024 * 1024;
         _youtube = new YouTubeService();
+        StartOffline();
         _player.Volume = (float)_settings.Volume;
         _volume = _settings.Volume;
         _showLyrics = _settings.ShowLyrics;
         _showQueue = _settings.ShowQueue && !_settings.ShowLyrics;
         _player.TrackEnded += (_, _) => OnTrackEnded();
-        _player.PlaybackFailed += (_, ex) => _ = SkipBrokenTrackAsync(ex.Message);
+        _player.PlaybackFailed += (_, ex) => _ = SkipBrokenTrackAsync(ex);
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         _timer.Tick += (_, _) => Tick(); // started by SetUiVisible
 
-        Tracks.CollectionChanged += (_, _) => { OnPropertyChanged(nameof(HasTracks)); RefreshViewMeta(); };
+        Tracks.CollectionChanged += (_, e) => { OnPropertyChanged(nameof(HasTracks)); OnPropertyChanged(nameof(ViewIsEmptyPlaylist)); RefreshViewMeta(); MarkDownloaded(e.NewItems); if (OfflineMode) MarkAway(e.NewItems ?? Tracks); OnTracksChanged(e); };
         ApplySound();
+        StartOutputs();
+        ApplyCoverStyle();
+        LoadThemes();
+        LoadRecentSearches();
+        LoadMissing();
+        _libraryListMode = _settings.LibraryList;
         if (!_settings.PlaylistsDeduped)
         {
             _library.RemoveDoubles(); // once: songs older versions added to a playlist twice
@@ -65,13 +72,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RestoreSession();
         RefreshQueue(); // the queue panel may be open from last time: fill it with the restored session
         LoadHome();
+        StartLocalMusic();
+        _youtube.PickedVideo = t => _songPrefs.Of(t)?.Video;
+        _ = WatchReleasesAsync();
+        _downloadPulse.Tick += (_, _) => ShowDownloading();
     }
 
     // ================================================================ bindable state
 
     public ObservableCollection<PlaylistInfo> Playlists { get; } = [];
     public BulkObservableCollection<Track> Tracks { get; } = new();
-    public bool HasTracks => Tracks.Count > 0 || SearchOnline.Count > 0;
+    public bool HasTracks => Tracks.Count > 0;
     public bool HasPlaylists => Playlists.Count > 0;
     public ObservableCollection<LyricLine> Lyrics { get; } = [];
 
@@ -81,7 +92,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _viewIsLikedHeader;
     [ObservableProperty] private string _searchText = "";
     [ObservableProperty] private bool _isLoading;
-    [ObservableProperty] private string _statusText = "";
 
     [ObservableProperty] private PlaylistInfo? _selectedPlaylist;
     [ObservableProperty] private PlaylistInfo? _currentCollection;
@@ -99,8 +109,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _showLyrics;
     [ObservableProperty] private int _currentLyricIndex = -1;
     [ObservableProperty] private LyricLine? _currentLyric;
-    [ObservableProperty] private string _lyricsStatus = "Play a song to see its lyrics.";
     [ObservableProperty] private bool _isLyricsLoading;
+
+    /// <summary>The playing song has no lyrics (or nothing is playing): the lyrics button rests, and cinema centers the cover.</summary>
+    [ObservableProperty] private bool _noLyrics = true;
 
     // The song (and audio length) the shown lyrics were fetched for, so they aren't fetched twice.
     private Track? _lyricsTrack;
@@ -177,14 +189,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Queued songs first, then what's coming up in the playlist.</summary>
     public ObservableCollection<QueueItem> UpNextView { get; } = [];
 
-    /// <summary>Most recent first.</summary>
+    /// <summary>
+    /// Oldest first: the last song played sits right above Now playing, so scrolling up from it goes back in time.
+    /// </summary>
     public ObservableCollection<QueueItem> HistoryView { get; } = [];
 
-    /// <summary>The queue shows this many Up next rows before a "Show more" button.</summary>
-    private const int QueuePageSize = 50;
-
-    /// <summary>Set once the user taps "Show more", so the whole queue is listed.</summary>
-    [ObservableProperty] private bool _queueExpanded;
+    /// <summary>Up next lists this many songs to begin with, and some more each time its end comes into sight.</summary>
+    private const int QueuePageSize = 50, QueueStep = 25;
+    private int _queueShown = QueuePageSize;
 
     /// <summary>True when Up next has more songs than are currently shown.</summary>
     public bool HasMoreUpNext { get; private set; }
@@ -218,6 +230,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             Current = CurrentTrack,
             PositionSeconds = _player.HasTrack ? _player.Position.TotalSeconds : _resumeAt.TotalSeconds,
             Shuffle = Shuffle,
+            SmartShuffle = SmartShuffle,
+            Picks = _context.Select((t, i) => _smartPicks.Contains(t) ? i : -1).Where(i => i >= 0).ToList(),
             Repeat = Repeat,
         };
         Storage.SaveInBackground(SessionFile, state);
@@ -237,6 +251,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _history.AddRange(s.History);
         Shuffle = s.Shuffle;
         Repeat = s.Repeat;
+        foreach (var i in s.Picks)
+            if (i >= 0 && i < _context.Count && _smartPicks.Add(_context[i])) _context[i].IsSmartPick = true;
+        SmartShuffle = s.Shuffle && s.SmartShuffle && _settings.Taste.SmartShuffle;
+        if (!SmartShuffle && _smartPicks.Count > 0) DropSmartPicks(); // switched off since
 
         foreach (var t in _context.Concat(_upNext).Concat(_history).Append(s.Current))
         {
@@ -263,7 +281,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // catches up when cinema closes.
         if (IsCinema) return;
 
-        var cap = QueueExpanded ? int.MaxValue : QueuePageSize;
+        var cap = _queueShown;
         var total = _upNext.Count + Math.Max(0, _order.Count - _orderPos - 1);
 
         var upNext = new List<QueueItem>();
@@ -271,12 +289,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             upNext.Add(new QueueItem(_upNext[i], QueueSource.Queued, i));
         for (var p = _orderPos + 1; p < _order.Count && upNext.Count < cap; p++)
             upNext.Add(new QueueItem(_context[_order[p]], QueueSource.Context, p));
+        if (OfflineMode) MarkAway(upNext.Select(q => q.Track).ToList());
         Sync(UpNextView, upNext);
 
         HasMoreUpNext = total > UpNextView.Count;
         OnPropertyChanged(nameof(HasMoreUpNext));
 
-        Sync(HistoryView, _history.Select((t, i) => new QueueItem(t, QueueSource.History, i)).ToList());
+        // (_history is newest first. A played song is its own key, so its row stays put while others come and go.)
+        var played = new List<QueueItem>(_history.Count);
+        for (var i = _history.Count - 1; i >= 0; i--) played.Add(new QueueItem(_history[i], QueueSource.History, 0));
+        Sync(HistoryView, played);
     }
 
     /// <summary>
@@ -286,11 +308,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private static void Sync<T>(ObservableCollection<T> shown, IReadOnlyList<T> wanted)
     {
         var comparer = EqualityComparer<T>.Default;
-        // Nothing in common (another playlist): starting over is cheaper than shuffling row by row.
         if (shown.Count > 0)
         {
             var keep = new HashSet<T>(wanted);
+            // Nothing in common (another playlist): starting over is cheaper than shuffling row by row.
             if (!shown.Any(keep.Contains)) shown.Clear();
+            // What's gone goes first, so the rest lines up again instead of being moved over one by one.
+            else
+                for (var i = shown.Count - 1; i >= 0; i--)
+                    if (!keep.Contains(shown[i])) shown.RemoveAt(i);
         }
         for (var i = 0; i < wanted.Count; i++)
         {
@@ -308,10 +334,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         while (shown.Count > wanted.Count) shown.RemoveAt(shown.Count - 1);
     }
 
-    [RelayCommand]
-    private void ShowMoreQueue()
+    /// <summary>The end of the list is in sight: it goes on.</summary>
+    public void ShowMoreQueue()
     {
-        QueueExpanded = true;
+        if (!HasMoreUpNext) return;
+        _queueShown = UpNextView.Count + QueueStep;
         RefreshQueue();
     }
 
@@ -320,7 +347,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (track == null) return;
         _upNext.Insert(0, track);
-        StatusText = $"“{track.Title}” plays next.";
+        Tell(L.F($"“{track.Title}” plays next"));
         if (CurrentTrack == null) _ = PlayNextAsync(manual: true);
         RefreshQueue();
     }
@@ -370,22 +397,64 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _youtube.Prefetch(PeekNext());
     }
 
+    /// <summary>
+    /// Takes a song out of what's coming: one you queued, or one of the playlist's (it stays in the playlist and is
+    /// just skipped this time). It can be put back for a while, at the same place.
+    /// </summary>
     [RelayCommand]
     private void RemoveQueueItem(QueueItem? item)
     {
-        if (item is not { Source: QueueSource.Queued } || item.Index >= _upNext.Count) return;
-        _upNext.RemoveAt(item.Index);
+        var context = _context;
+        Func<bool> putBack;
+        switch (item)
+        {
+            case { Source: QueueSource.Queued } when item.Index < _upNext.Count && ReferenceEquals(_upNext[item.Index], item.Track):
+            {
+                var at = item.Index;
+                _upNext.RemoveAt(at);
+                putBack = () =>
+                {
+                    _upNext.Insert(Math.Min(at, _upNext.Count), item.Track);
+                    return true;
+                };
+                break;
+            }
+            case { Source: QueueSource.Context } when item.Index > _orderPos && item.Index < _order.Count:
+            {
+                var at = item.Index;
+                var song = _order[at];
+                _order.RemoveAt(at);
+                putBack = () =>
+                {
+                    if (!ReferenceEquals(context, _context)) return false; // another playlist plays by now
+                    _order.Insert(Math.Clamp(at, _orderPos + 1, _order.Count), song);
+                    return true;
+                };
+                break;
+            }
+            default:
+                return;
+        }
         RefreshQueue();
+        _youtube.Prefetch(PeekNext());
+        Offer(L.F($"“{item.Track.Title}” is out of the queue. Undo?"), () =>
+        {
+            // (Not once it has started playing some other way.)
+            if (ReferenceEquals(CurrentTrack, item.Track) || !putBack()) return;
+            RefreshQueue();
+            _youtube.Prefetch(PeekNext());
+        }, L.T("Click to put it back"));
     }
 
     // ================================================================ import (in Settings)
 
     [ObservableProperty] private string _importText = "";
-    [ObservableProperty] private string _importHint = ImportHelp;
+    [ObservableProperty] private string _importHint = L.T(ImportHelp);
     [ObservableProperty] private string? _importService; // the app the pasted link is from, lit up under the box
     [ObservableProperty] private bool _canImport;
     [ObservableProperty] private bool _isImportBusy;
     private bool _saveNextCollection;
+    private bool _importing; // an import is running: its pill counts the songs
 
     private const string ImportHelp = "Playlists and albums are added to your library. Songs play right away.";
 
@@ -395,15 +464,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var link = text.Length > 0 ? MusicLinks.Parse(text) : null;
         ImportService = link?.ServiceName;
         CanImport = link != null && !IsImportBusy;
-        ImportHint = text.Length == 0 ? ImportHelp
-            : link == null ? "That isn’t a link Yesify can open. Copy the share link of a playlist, album or song."
+        ImportHint = text.Length == 0 ? L.T(ImportHelp)
+            : link == null ? L.T("That isn’t a link Yesify can open. Copy the share link of a playlist, album or song.")
             : link switch
             {
-                { Kind: "short" } => $"A {link.ServiceName} share link. Import opens what it points to.",
-                { Kind: "song" } => $"{link.Description}. It plays right away.",
-                { Service: MusicService.SoundCloud } => "SoundCloud playlist. SoundCloud only shows visitors its first few songs, so those come in.",
-                { Service: MusicService.AppleMusic, Kind: "playlist" } => "Apple Music playlist. Apple shows visitors its first 50 songs, so up to 50 come in.",
-                _ => $"{link.Description}. It opens and is added to your library.",
+                { Kind: "short" } => L.F($"A {link.ServiceName} share link. Import opens what it points to."),
+                { Kind: "song" } => L.F($"{link.Description}. It plays right away."),
+                { Service: MusicService.SoundCloud } => L.T("SoundCloud playlist. SoundCloud only shows visitors its first few songs, so those come in."),
+                { Service: MusicService.AppleMusic, Kind: "playlist" } => L.T("Apple Music playlist. Apple shows visitors its first 50 songs, so up to 50 come in."),
+                _ => L.F($"{link.Description}. It opens and is added to your library."),
             };
     }
 
@@ -414,6 +483,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (IsImportBusy || MusicLinks.Parse(ImportText.Trim()) is not { } link) return;
         IsImportBusy = true;
         CanImport = false;
+        Working(L.F($"Importing from {link.ServiceName}"));
         try
         {
             link = await _links.ExpandAsync(link, CancellationToken.None)
@@ -421,17 +491,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex)
         {
-            ImportHint = $"Couldn’t open that link: {ex.Message.TrimEnd('.')}.";
+            Fail(L.T("Couldn't open that link"), ex, "links");
+            ImportHint = L.T("That link didn’t open. Check that the playlist is public, then try again.");
             IsImportBusy = false;
             CanImport = true;
             return;
         }
         ImportText = "";
-        _saveNextCollection = link.Kind is "playlist" or "album";
-        try { await OpenLinkAsync(link); }
+        _saveNextCollection = _importing = link.Kind is "playlist" or "album";
+        IsSettingsOpen = false; // what's coming in shows behind it
+        try
+        {
+            await OpenLinkAsync(link);
+            if (_importing && CurrentCollection is { } came)
+            {
+                WorkDone(L.F($"Added “{came.Name}” to your library"));
+                if (ImportCheck && link.Service is not (MusicService.YouTube or MusicService.YouTubeMusic)) _ = CheckMatchesAsync(came.Name, Tracks.ToList(), quietly: true);
+            }
+            else WorkCancelled();
+        }
         finally
         {
-            _saveNextCollection = false;
+            _saveNextCollection = _importing = false;
             IsImportBusy = false;
             OnImportTextChanged(ImportText);
         }
@@ -492,31 +573,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     // ================================================================ settings
 
-    [ObservableProperty] private bool _isSettingsOpen;
     [ObservableProperty] private string _cacheSizeText = "";
-
-    [RelayCommand]
-    private void OpenSettings()
-    {
-        // A page of its own (sidebar: Settings), like Library.
-        Visit("settings", () => { OpenSettings(); return Task.CompletedTask; });
-        UpdateCacheText();
-        _viewCts?.Cancel();
-        IsLoading = false;
-        CurrentCollection = null;
-        CurrentUserPlaylist = null;
-        ViewImageUrl = null;
-        CurrentView = ViewMode.Settings;
-    }
-
-    [RelayCommand]
-    private void CloseSettings()
-    {
-        IsSettingsOpen = false;
-        if (CurrentView != ViewMode.Settings) return;
-        if (CanGoBack) GoBack();
-        else ShowHome();
-    }
 
     /// <summary>The cache sizes the Settings slider steps through, in MB (0 = keep nothing on disk).</summary>
     private static readonly long[] CacheSteps = [0, 100, 250, 500, 1024, 2048, 5120, 10240, 20480, 51200];
@@ -525,8 +582,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         var used = YouTubeService.CacheSize();
         CacheSizeText = YouTubeService.MaxCacheBytes <= 0
-            ? used > 0 ? $"{FormatSize(used)} on disk, cleared as songs change" : "Nothing kept on disk: only the song playing and the next one, in memory"
-            : $"{FormatSize(used)} of {FormatSize(YouTubeService.MaxCacheBytes)} · keeps the songs you play most and the next one up";
+            ? used > 0 ? L.F($"{FormatSize(used)} on disk, cleared as songs change") : L.T("Nothing kept on disk: only the song playing and the next one, in memory")
+            : L.F($"{FormatSize(used)} of {FormatSize(YouTubeService.MaxCacheBytes)} · keeps the songs you play most and the next one up");
     }
 
     public double CacheStepMax => CacheSteps.Length - 1;
@@ -555,18 +612,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    public string CacheLimitText => _settings.CacheLimitMb <= 0 ? "Off" : FormatSize(_settings.CacheLimitMb * 1024 * 1024);
+    public string CacheLimitText => _settings.CacheLimitMb <= 0 ? L.T("Off") : FormatSize(_settings.CacheLimitMb * 1024 * 1024);
 
     [RelayCommand]
     private void ClearAudioCache()
     {
         YouTubeService.ClearCache();
         UpdateCacheText();
-        StatusText = "Downloaded audio cleared.";
+        Tell(L.T("Song cache cleared"));
+        _ = MeasureStorageAsync();
     }
 
     private static string FormatSize(long bytes) =>
-        bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.#} GB" : $"{bytes / (double)(1L << 20):0} MB";
+        bytes is > 0 and < 1L << 20 ? L.T("<1 MB") :
+        bytes >= 1L << 30 ? L.F($"{bytes / (double)(1L << 30):0.#} GB") : L.F($"{bytes / (double)(1L << 20):0} MB");
 
     // ================================================================ idle screen
 
@@ -600,10 +659,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public string IdleText => _settings.IdleSeconds switch
     {
-        0 => "Never",
-        < 60 => $"{_settings.IdleSeconds} s",
-        < 3600 => $"{_settings.IdleSeconds / 60} min",
-        _ => $"{_settings.IdleSeconds / 3600} h",
+        0 => L.T("Never"),
+        < 60 => L.F($"{_settings.IdleSeconds} s"),
+        < 3600 => L.F($"{_settings.IdleSeconds / 60} min"),
+        _ => L.F($"{_settings.IdleSeconds / 3600} h"),
     };
 
     // ================================================================ appearance
@@ -660,8 +719,55 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>The artwork the glass background is made from: the open playlist/album, else the current song.</summary>
-    public string? BackdropImageUrl => CurrentTrack?.ImageUrl ?? CurrentCollection?.ImageUrl ?? ViewImageUrl;
+    /// <summary>Discord status: the album's name under the artist.</summary>
+    public bool DiscordShowAlbum { get => _settings.DiscordShowAlbum; set => Set(_settings.DiscordShowAlbum, value, v => _settings.DiscordShowAlbum = v); }
+
+    /// <summary>Discord status: it stays (marked as paused) while the music is paused.</summary>
+    public bool DiscordWhilePaused { get => _settings.DiscordWhilePaused; set => Set(_settings.DiscordWhilePaused, value, v => _settings.DiscordWhilePaused = v); }
+
+    /// <summary>Discord status: links under it, to the song and to Yesify.</summary>
+    public bool DiscordButtons { get => _settings.DiscordButtons; set => Set(_settings.DiscordButtons, value, v => _settings.DiscordButtons = v); }
+
+    /// <summary>What's next to your name in Discord's lists: "app", "song" or "artist".</summary>
+    public string DiscordStatus => _settings.DiscordStatus is "song" or "artist" ? _settings.DiscordStatus : "app";
+
+    [RelayCommand]
+    private void SetDiscordStatus(string? what)
+    {
+        if (what is "app" or "song" or "artist") Set(_settings.DiscordStatus, what, v => _settings.DiscordStatus = v, nameof(DiscordStatus));
+        OnPropertyChanged(nameof(DiscordStatusLine));
+    }
+
+    /// <summary>The line in Discord's lists, for the preview.</summary>
+    public string DiscordStatusLine => L.T("Listening to") + " " + (DiscordShowSong && CurrentTrack is { } t ? DiscordStatus switch { "song" => t.Title, "artist" => t.PrimaryArtist, _ => "Yesify" } : "Yesify");
+
+    /// <summary>
+    /// The artwork the background takes its colors from: the best match while searching, the page that's open
+    /// (a playlist, album, artist, the album in Explore's spotlight), else the playing song. Cinema and the sleep screen are about the song.
+    /// </summary>
+    public string? BackdropImageUrl => IsCinema || IsAsleep ? CurrentTrack?.ImageUrl
+        : Own(_searchBackdrop) ?? (CurrentView switch
+        {
+            ViewMode.Collection => Own(ViewImageUrl) ?? Own(CurrentCollection?.ImageUrl),
+            ViewMode.Explore => Spot?.Cover,
+            _ => null,
+        }) ?? CurrentTrack?.ImageUrl;
+
+    /// <summary>A picture with colors of its own: a cover that follows the background can't be what it follows.</summary>
+    private static string? Own(string? url) => url != null && MixCovers.IsDynamic(url) ? null : url;
+
+    /// <summary>Set by the window while the sleep screen shows.</summary>
+    public bool IsAsleep
+    {
+        get => _isAsleep;
+        set
+        {
+            if (_isAsleep == value) return;
+            _isAsleep = value;
+            OnPropertyChanged(nameof(BackdropImageUrl));
+        }
+    }
+    private bool _isAsleep;
 
     /// <summary>Exact playback position, for per-frame lyric animation.</summary>
     public TimeSpan AudioPosition => _player.HasTrack ? _player.SmoothPosition : _resumeAt;
@@ -672,8 +778,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Raised after a jump in the song, so the Windows media session can show the new position.</summary>
     public event Action? Seeked;
 
+    /// <summary>Where the lyrics are: the song's position, less what they were nudged by.</summary>
+    public TimeSpan LyricsPosition => AudioPosition - _lyricsShift;
+
     /// <summary>The position the active-lyric index is computed from (decoder position plus a small lead).</summary>
-    public TimeSpan LyricIndexPosition => (_player.HasTrack ? _player.Position : _resumeAt) + TimeSpan.FromMilliseconds(250);
+    public TimeSpan LyricIndexPosition => (_player.HasTrack ? _player.Position : _resumeAt) - _lyricsShift + TimeSpan.FromMilliseconds(250);
 
     partial void OnViewImageUrlChanged(string? value) => OnPropertyChanged(nameof(BackdropImageUrl));
 
@@ -682,6 +791,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (oldValue != null) oldValue.PropertyChanged -= OnCurrentTrackPropertyChanged;
         if (newValue != null) newValue.PropertyChanged += OnCurrentTrackPropertyChanged;
+        FindArtistPhoto(newValue);
+        TakeSongSound(newValue);
+        OnPropertyChanged(nameof(DiscordStatusLine));
         OnPropertyChanged(nameof(BackdropImageUrl));
     }
 
@@ -733,18 +845,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _settings.Volume = value;
     }
 
-    private DispatcherTimer? _statusTimer;
-
-    // Messages fade out on their own; a new message restarts the clock.
-    partial void OnStatusTextChanged(string value)
-    {
-        _statusTimer?.Stop();
-        if (value.Length == 0) return;
-        _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
-        _statusTimer.Tick += (_, _) => { _statusTimer?.Stop(); StatusText = ""; };
-        _statusTimer.Start();
-    }
-
     partial void OnSelectedPlaylistChanged(PlaylistInfo? value)
     {
         if (value != null) _ = OpenPlaylistAsync(value);
@@ -765,7 +865,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (like) _liked.Add(track); else _liked.Remove(track);
 
         // The same song can be on screen, in the queue and in the player as different objects.
-        foreach (var t in Tracks.Concat(SearchOnline).Concat(_context).Concat(_upNext).Concat(_liked.Tracks).Append(CurrentTrack))
+        foreach (var t in Tracks.Concat(SearchHits.Select(h => h.Track).OfType<Track>()).Concat(HotShelf.Tracks).Concat(ArtistShelf.Tracks)
+                     .Concat(_context).Concat(_upNext).Concat(_liked.Tracks).Append(CurrentTrack))
             if (t != null && t.Key == track.Key) t.IsLiked = like;
         if (CurrentTrack != null && CurrentTrack.Key == track.Key) CurrentTrack.IsLiked = like;
 
@@ -788,7 +889,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             _viewIsLiked = true;
             var tracks = _liked.Tracks.ToList();
-            return Task.FromResult(("Liked Songs", $"{tracks.Count} songs · saved on this PC", (string?)null, tracks));
+            return Task.FromResult((L.T("Liked Songs"), $"{tracks.Count} songs · saved on this PC", (string?)null, tracks));
         });
     }
 
@@ -808,11 +909,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     partial void OnCurrentCollectionChanged(PlaylistInfo? value)
     {
         OnPropertyChanged(nameof(IsCurrentSaved));
+        OnPropertyChanged(nameof(OpenPin));
         OnPropertyChanged(nameof(BackdropImageUrl));
         if (value != null && _saveNextCollection)
         {
             _saveNextCollection = false;
-            if (!IsCurrentSaved) ToggleSaveCurrent();
+            if (!IsCurrentSaved) SaveOrRemoveCurrent();
         }
     }
 
@@ -820,16 +922,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void ToggleSaveCurrent()
     {
         if (CurrentCollection is not { } current) return;
+        SaveOrRemoveCurrent();
+        Tell(IsCurrentSaved ? L.F($"Added “{current.Name}” to your library") : L.F($"Removed “{current.Name}” from your library"));
+    }
+
+    private void SaveOrRemoveCurrent()
+    {
+        if (CurrentCollection is not { } current) return;
         if (IsCurrentSaved)
         {
             _settings.SavedCollections.RemoveAll(s => s.Id == current.Id);
             _library.ForgetImported(current.Id);
-            StatusText = $"Removed “{current.Name}” from your library.";
         }
         else
         {
+            current.Added ??= DateTime.Now;
             _settings.SavedCollections.Insert(0, current);
-            StatusText = $"Added “{current.Name}” to your library.";
         }
         SaveSettings();
         OnPropertyChanged(nameof(IsCurrentSaved));
@@ -849,9 +957,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     // ================================================================ browsing
 
+    /// <summary>Numbers the open page's songs in the order they're listed.</summary>
     private void Renumber()
     {
-        for (var i = 0; i < Tracks.Count; i++) Tracks[i].Number = i + 1;
+        var songs = SortedTracks();
+        for (var i = 0; i < songs.Count; i++) songs[i].Number = i + 1;
     }
 
     /// <summary>Runs a view load, cancelling whatever load was in progress.</summary>
@@ -862,6 +972,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _viewCts?.Cancel();
         var cts = _viewCts = new CancellationTokenSource();
+        _viewMore = null;
         IsLoading = true;
         CurrentCollection = null;
         CurrentUserPlaylist = null;
@@ -869,6 +980,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         CurrentView = ViewMode.Collection;
         _viewIsLiked = false;
         ViewNotFound = false;
+        ViewIsAlbum = ViewIsLocal = ViewIsDownloads = false;
         IsLoadingSongs = false;
         // Always let the loading skeleton paint first (even for pages that are ready at once, like Liked
         // Songs), so the click feels instant and the old page is torn down and the new one built behind it.
@@ -890,25 +1002,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 tracks[i].IsLiked = _liked.Contains(tracks[i]);
                 tracks[i].IsDimmed = false;
             }
-            if (CurrentCollection is { } album && album.Kind.IsAlbum()) DimUnsaved(album, title, tracks);
+            ViewIsAlbum = CurrentCollection?.Kind.IsAlbum() == true;
+            if (CurrentCollection is { } album && ViewIsAlbum) DimUnsaved(album, title, tracks);
             // One update for the whole list instead of one per song (hundreds of layout passes).
             Tracks.ReplaceAll(tracks);
+            FindViewArtistPhoto();
             IsLoading = false;
             if (tracks.Count > 0) _youtube.Warm(tracks[0]); // the likely first click
 
-            await Task.WhenAll(_covers.FillAsync(tracks, cts.Token), more?.Invoke(cts.Token) ?? Task.CompletedTask);
+            _viewMore = more?.Invoke(cts.Token);
+            await Task.WhenAll(_covers.FillAsync(tracks, cts.Token), _viewMore ?? Task.CompletedTask);
             if (!cts.IsCancellationRequested) RememberImportedTracks();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (!cts.IsCancellationRequested) StatusText = ex.Message;
+            if (!cts.IsCancellationRequested) Fail(L.T("Couldn't open this page"), ex, "pages");
         }
         finally
         {
             if (_viewCts == cts) IsLoading = false;
         }
     }
+
+    /// <summary>The open page is an album: its songs all have its cover, so they're listed without one.</summary>
+    [ObservableProperty] private bool _viewIsAlbum;
 
     private Task OpenPlaylistAsync(PlaylistInfo p)
     {
@@ -954,7 +1072,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var total = Tracks.Count + missing.Count;
             for (var i = 0; i < missing.Count; i += 50)
             {
-                ViewSubtitle = $"{info.Owner} · loading songs… {Tracks.Count} of {total}";
+                ViewSubtitle = $"{info.Owner} · " + L.F($"loading songs… {Tracks.Count} of {total}");
+                if (_importing) Working(L.F($"Importing “{info.Name}”: {Tracks.Count:N0} of {total:N0} songs"), Tracks.Count / (double)total);
                 var batch = await _spotify.GetTracksAsync(missing.Skip(i).Take(50).ToList(), info.Id, ct);
                 ct.ThrowIfCancellationRequested();
                 foreach (var t in batch)
@@ -971,7 +1090,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             // Undocumented backend; keep what the embed page gave us.
             if (Tracks.Count >= SpotifyEmbedService.PlaylistCap - 5)
-                ViewSubtitle = $"{info.Owner} · first {Tracks.Count} songs (Spotify wouldn't share the rest right now)";
+                ViewSubtitle = $"{info.Owner} · " + L.F($"first {Tracks.Count} songs (Spotify wouldn't share the rest right now)");
         }
     }
 
@@ -988,58 +1107,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         return (info.Name, $"{info.Owner} · {tracks.Count} videos", info.ImageUrl, tracks);
     });
 
-    [RelayCommand]
-    private async Task SearchAsync()
-    {
-        var text = SearchText.Trim();
-        if (text.Length == 0) return;
-        SelectedPlaylist = null;
-
-        if (MusicLinks.Parse(text) is { } link)
-        {
-            try
-            {
-                link = await _links.ExpandAsync(link, CancellationToken.None)
-                       ?? throw new InvalidOperationException("that share link doesn’t lead to a playlist, album or song");
-            }
-            catch (Exception ex)
-            {
-                StatusText = $"Couldn’t open that link: {ex.Message.TrimEnd('.')}.";
-                return;
-            }
-            await OpenLinkAsync(link);
-            return;
-        }
-        if (SpotifyEmbedService.ParseLink(text) is { } other)
-        {
-            StatusText = $"Spotify {other.Kind} links can’t be opened. Try a playlist, album or song link.";
-            return;
-        }
-
-        Visit("query:" + text, SearchAsync);
-        await LoadViewAsync(async ct =>
-        {
-            var tracks = await _youtube.SearchAsync(text, ct);
-            return ($"“{text}”", $"{tracks.Count} results", null, tracks);
-        });
-    }
     // ================================================================ playback
 
     [RelayCommand]
     private void PlayFrom(Track? track)
     {
         if (track == null) return;
-        // A song found online plays on through the other online results; anything else, through its list.
-        var list = SearchOnline.Contains(track) ? SearchOnline.ToList() : Tracks.ToList();
-        StartContext(list, Math.Max(0, list.IndexOf(track)));
+        var list = SortedTracks(); // in the order picked, and on past what the page's search shows
+        StartContext(list, Math.Max(0, list.IndexOf(track)), IsMixOpen);
         EnsureFullContext(CurrentCollection);
     }
+
+    /// <summary>The open page is a mix of Yesify's: its songs were picked, not chosen.</summary>
+    private bool IsMixOpen => _hereKey.StartsWith("mix:", StringComparison.Ordinal);
 
     [RelayCommand]
     private void PlayAll()
     {
         if (!HasTracks) return;
-        StartContext(ViewTracks(), Shuffle ? -1 : 0);
+        StartContext(ViewTracks(), Shuffle ? -1 : 0, IsMixOpen);
         EnsureFullContext(CurrentCollection);
         ContinueWithAllSongs();
     }
@@ -1049,7 +1135,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (!HasTracks) return;
         Shuffle = true;
-        StartContext(ViewTracks(), -1);
+        StartContext(ViewTracks(), -1, IsMixOpen);
         EnsureFullContext(CurrentCollection);
         ContinueWithAllSongs();
     }
@@ -1059,7 +1145,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (track == null) return;
         _upNext.Add(track);
-        StatusText = $"Queued “{track.Title}”.";
+        Tell(L.F($"Queued “{track.Title}”"));
         if (CurrentTrack == null) _ = PlayNextAsync(manual: true);
         RefreshQueue();
     }
@@ -1073,7 +1159,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (tracks.Count == 0)
         {
-            StatusText = name != null ? $"“{name}” has no songs to queue." : "Nothing to queue.";
+            Tell(name != null ? L.F($"“{name}” has no songs to queue") : L.T("Nothing to queue"));
             return;
         }
         var list = tracks.ToList();
@@ -1086,9 +1172,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (next) _upNext.InsertRange(0, list);
         else _upNext.AddRange(list);
 
-        var count = list.Count == 1 ? "1 song" : $"{list.Count} songs";
+        var count = list.Count == 1 ? L.T("1 song") : L.F($"{list.Count} songs");
         var what = name != null ? $"“{name}” ({count})" : list.Count == 1 ? $"“{list[0].Title}”" : count;
-        StatusText = next ? $"{what} plays next." : shuffled ? $"Queued {what}, shuffled." : $"Queued {what}.";
+        Tell(next ? L.F($"{what} plays next") : shuffled ? L.F($"Queued {what}, shuffled") : L.F($"Queued {what}"));
         if (CurrentTrack == null) _ = PlayNextAsync(manual: true);
         RefreshQueue();
         _youtube.Prefetch(PeekNext());
@@ -1106,20 +1192,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 return _liked.Tracks.ToList();
             case LibraryItemKind.UserPlaylist when _library.Find(item.Id!) is { } p:
                 return p.Tracks.ToList();
+            case LibraryItemKind.Local:
+                return _local.Tracks.ToList();
+            case LibraryItemKind.Downloads:
+                return _youtube.Offline.Tracks;
             case LibraryItemKind.Saved when item.Saved is { } saved:
                 var songs = CurrentCollection?.Id == saved.Id && !IsLoading ? Tracks.ToList() : _library.ImportedTracks(saved.Id);
                 if (songs != null) return songs;
-                StatusText = $"Loading “{saved.Name}”…";
+                Working(L.F($"Loading “{saved.Name}”"));
                 try
                 {
                     songs = await FetchCollectionTracksAsync(saved);
                     await _covers.FillAsync(songs, CancellationToken.None);
-                    StatusText = "";
+                    WorkCancelled();
                     return songs;
                 }
                 catch (Exception ex)
                 {
-                    StatusText = $"Couldn't load “{saved.Name}”: {ex.Message}";
+                    Fail(L.F($"Couldn't load “{saved.Name}”"), ex, "library");
                     return null;
                 }
         }
@@ -1144,16 +1234,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool IsLiked(Track track) => _liked.Contains(track);
 
     /// <param name="startIndex">The song to start with, or -1 to let the shuffle pick one.</param>
-    private void StartContext(List<Track> tracks, int startIndex)
+    /// <param name="picked">Yesify picked these songs (a mix, a radio): ones you turn down later leave the queue.</param>
+    private void StartContext(List<Track> tracks, int startIndex, bool picked = false)
     {
+        _pickedFrom = picked ? 0 : int.MaxValue;
+        _smartPicks.Clear(); // (they went with the list they were mixed into)
+        _smartRun++;
         _contextFillCts?.Cancel(); // drop any background fill from the previous context
         _radioExhausted = false;
-        QueueExpanded = false;
+        _queueShown = QueuePageSize;
         _context = tracks;
         _upNext.Clear();
         if (startIndex < 0) startIndex = FreshShuffle(Enumerable.Range(0, _context.Count))[0];
         BuildOrder(startIndex);
         _ = PlayTrackAsync(_context[_order[_orderPos]]);
+        if (SmartShuffle && Shuffle && !picked) _ = MixInPicksAsync(); // (a mix or a radio is picked for you already)
     }
 
     /// <summary>
@@ -1208,6 +1303,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var upcoming = _order.Skip(_orderPos + 1).Concat(added).ToList();
             _order.RemoveRange(_orderPos + 1, _order.Count - _orderPos - 1);
             _order.AddRange(FreshShuffle(upcoming));
+            if (SmartShuffle && _smartPicks.Count > 0)
+            {
+                SpreadPicks([]); // what smart shuffle mixed in is spread out again
+                return;
+            }
         }
         else
             _order.AddRange(added);
@@ -1248,6 +1348,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>A random draw per song for <see cref="FreshShuffle"/>: sort by it, highest first.</summary>
     private Func<Track, double> FreshDraw()
     {
+        if (!_settings.Taste.FreshShuffle)
+        {
+            var chance = new Dictionary<Track, double>(ReferenceEqualityComparer.Instance);
+            return t => chance.TryGetValue(t, out var d) ? d : chance[t] = Random.Shared.NextDouble();
+        }
         // How many plays ago each song was last heard (0 = the latest play).
         var lastHeard = new Dictionary<string, int>();
         var plays = 0;
@@ -1282,10 +1387,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _history.Insert(0, CurrentTrack);
             if (_history.Count > 50) _history.RemoveAt(_history.Count - 1);
         }
+        if (!ReferenceEquals(track, _pickedUp)) _pickedUp = null;
         CurrentTrack = track;
         RefreshQueue();
         IsPlaying = false;
-        IsResolving = false; // restarts the loading ring's 1.5 s wait for this song (when skipping through several)
         IsResolving = true;
         PositionSeconds = 0;
         PositionText = "0:00";
@@ -1293,10 +1398,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         DurationText = track.DurationText;
         // Loaded once the audio is ready, matched to its exact length. Lyrics already shown (or on their
         // way) for this very song stay, e.g. the restored song or Repeat One.
-        if (!ReferenceEquals(track, _lyricsTrack)) ClearLyrics();
+        if (!ReferenceEquals(track, _lyricsTrack))
+        {
+            // Preloaded (or heard a moment ago): they're here before the sound is.
+            if (track.Duration > TimeSpan.Zero && _lyrics.IsReady(track, track.Duration)) _ = LoadLyricsAsync(track, track.Duration);
+            else ClearLyrics();
+        }
 
         try
         {
+            if (OfflineMode && !_youtube.IsHere(track))
+            {
+                await PlayHereInsteadAsync(track);
+                return;
+            }
             // The song itself if it's downloaded, otherwise it plays as it arrives.
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var source = await _youtube.GetAudioAsync(track, cts.Token);
@@ -1308,7 +1423,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 opened.Dispose(); // skipped again while it opened
                 return;
             }
-            _player.Play(opened);
+            _player.Play(opened, Loudness.Of(Loudness.KeyOf(track)));
+            _playing = source;
+            _ = KnowLoudnessAsync(track, source);
             if (clock.ElapsedMilliseconds > 3000)
                 Log.Warn("play", $"\"{track.Title}\" ({track.YouTubeId}) took {clock.ElapsedMilliseconds} ms to start ({(source.Buffer != null ? "streamed" : "file")})");
             _listenTrack = track;
@@ -1316,22 +1433,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 _player.Seek(_resumeAt); // continuing the restored session
             _resumeTrack = null;
             _resumeAt = TimeSpan.Zero;
-            if (!ReferenceEquals(track, _lyricsTrack) || Math.Abs((_player.Duration - _lyricsDuration).TotalSeconds) > 0.5)
+            if (!ReferenceEquals(track, _lyricsTrack) || Math.Abs((_player.Duration - _lyricsDuration).TotalSeconds) > 1)
                 _ = LoadLyricsAsync(track, _player.Duration);
             _failures = 0;
+            if (source.Buffer != null) _saidOffline = false; // it came from the internet
             IsPlaying = true;
             DurationSeconds = Math.Max(1, _player.Duration.TotalSeconds);
             DurationText = Track.Format(_player.Duration);
-            StatusText = "";
             _youtube.Warm(PeekNext()); // look the next song up now; it's downloaded a moment later
             _youtube.NowPlaying(track, PeekNext());
+            _ = PreloadLyricsAsync(PeekNext());
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             if (cts.IsCancellationRequested) return;
-            Log.Warn("play", $"\"{track.Title}\" ({track.YouTubeId}) couldn't play: {Log.Describe(ex)}");
-            await SkipBrokenTrackAsync(ex.Message);
+            await SkipBrokenTrackAsync(ex);
         }
         finally
         {
@@ -1339,25 +1456,121 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private Track? _pickedUp;
+
+    /// <summary>
+    /// A streamed song that broke off in the middle (its download failed): fetched again and continued from
+    /// the same spot, once, before it counts as unplayable.
+    /// </summary>
+    private bool PickUpAgain(Exception reason)
+    {
+        if (CurrentTrack is not { IsLocal: false } track || !_player.HasTrack || ReferenceEquals(_pickedUp, track)) return false;
+        _pickedUp = track;
+        var at = _player.Position;
+        Log.Warn("play", $"\"{track.Title}\" ({track.YouTubeId}) broke off at {Track.Format(at)}, picking it up again: {Log.Describe(reason)}");
+        _resumeTrack = track;
+        _resumeAt = at;
+        _ = PlayTrackAsync(track);
+        return true;
+    }
+
     /// <summary>
     /// Skips an unplayable track. Gives up after 5 in a row (e.g. offline) instead of racing through the playlist.
     /// </summary>
-    private async Task SkipBrokenTrackAsync(string reason)
+    private async Task SkipBrokenTrackAsync(Exception reason)
     {
+        if (PickUpAgain(reason)) return;
         var cts = _playCts;
-        var name = string.IsNullOrWhiteSpace(CurrentTrack?.Title) ? "a song" : $"“{CurrentTrack.Title}”";
-        StatusText = $"Couldn't play {name}: {reason.TrimEnd('.')}. Skipping.";
-        if (++_failures >= 5)
+        if (CurrentTrack is { IsLocal: false } stuck)
+        {
+            // No internet: every other song would fail the same way, so this isn't the song's fault.
+            var down = Connection.IsDown(reason)
+                       || reason is not (YoutubeExplode.Exceptions.YoutubeExplodeException or YouTubeRefusedException) && !await _youtube.IsReachableAsync();
+            if (cts != _playCts) return; // something else was picked meanwhile
+            if (down)
+            {
+                await HoldForConnectionAsync(stuck, cts);
+                return;
+            }
+        }
+        var name = string.IsNullOrWhiteSpace(CurrentTrack?.Title) ? L.T("a song") : $"“{CurrentTrack.Title}”";
+        Log.Warn("play", $"{name} ({CurrentTrack?.YouTubeId ?? CurrentTrack?.LocalPath}) couldn't play");
+        if (++_failures < 5) Fail(L.F($"Couldn't fetch {name}"), reason, "play");
+        else
         {
             _player.Stop();
+            AudioGuard.Set(false);
             IsPlaying = false;
-            StatusText = "Several songs in a row couldn't play. Check your internet connection, then press play.";
-            Log.Error("play", "stopped: 5 songs in a row couldn't play");
+            Fail(L.T("5 songs in a row couldn't be fetched, so playback stopped"), reason, "play");
             _failures = 0;
             return;
         }
         await Task.Delay(800);
         if (cts == _playCts) await PlayNextAsync(manual: false);
+    }
+
+    private bool _saidOffline;
+
+    /// <summary>
+    /// The internet is gone. Music that's on this PC goes on playing (downloads, cached songs, your files), with
+    /// this song next in line; without any, the song waits and starts by itself when the connection is back.
+    /// </summary>
+    private async Task HoldForConnectionAsync(Track song, CancellationTokenSource? cts)
+    {
+        if (TakeNextHere() is { } here)
+        {
+            Log.Warn("play", $"no connection: \"{here.Title}\" is on this PC, so it plays before \"{song.Title}\"");
+            _upNext.Insert(0, song);
+            if (!_saidOffline) Offer(L.T("No internet, playing what’s on this PC"), () => { }, L.T("Songs that aren’t downloaded play when it’s back"));
+            _saidOffline = true;
+            await PlayTrackAsync(here);
+            return;
+        }
+
+        Log.Warn("play", $"no connection: waiting to play \"{song.Title}\"");
+        var since = System.Diagnostics.Stopwatch.StartNew();
+        int? pill = null;
+        while (since.Elapsed < TimeSpan.FromMinutes(15))
+        {
+            Working(L.F($"No internet, waiting to play “{song.Title}”"));
+            pill = _working?.Id;
+            await Task.Delay(since.Elapsed < TimeSpan.FromSeconds(30) ? 2000 : 5000);
+            var back = cts == _playCts && await _youtube.IsReachableAsync();
+            if (cts != _playCts)
+            {
+                if (_working?.Id == pill) WorkCancelled(); // another song was picked
+                return;
+            }
+            if (!back) continue;
+            Log.Info("play", $"back online after {since.Elapsed.TotalSeconds:0} s");
+            WorkDone(L.T("Back online"));
+            await PlayTrackAsync(song);
+            return;
+        }
+        _player.Stop();
+        AudioGuard.Set(false);
+        IsPlaying = false;
+        Fail(L.T("No internet for a while, so playback stopped"), area: "play");
+    }
+
+    /// <summary>The next song in line that can play without the internet, taken out of the line; null if there's none.</summary>
+    private Track? TakeNextHere()
+    {
+        var queued = _upNext.FindIndex(_youtube.IsHere);
+        if (queued >= 0)
+        {
+            var next = _upNext[queued];
+            _upNext.RemoveAt(queued);
+            return next;
+        }
+        for (var p = _orderPos + 1; p < _order.Count; p++)
+        {
+            var next = _context[_order[p]];
+            if (!_youtube.IsHere(next)) continue;
+            _order.RemoveAt(p); // (the playlist keeps its place: it goes on from where it was)
+            return next;
+        }
+        return null;
     }
 
     private Track? PeekNext()
@@ -1373,7 +1586,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // A file that stops long before its length didn't really play; don't treat it as a normal end.
         if (_player.Duration - _player.Position > TimeSpan.FromSeconds(5))
         {
-            _ = SkipBrokenTrackAsync("the audio stopped early");
+            _ = SkipBrokenTrackAsync(new InvalidOperationException("the audio stopped early"));
             return;
         }
         RecordListen();
@@ -1407,6 +1620,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             // End of the list and nothing recommended to carry on with.
             _player.Stop();
+            AudioGuard.Set(false);
             IsPlaying = false;
             PositionSeconds = 0;
             return Task.CompletedTask;
@@ -1423,10 +1637,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     private bool ExtendWithRadio()
     {
-        if (_radioExhausted) return false;
+        if (_radioExhausted || !_settings.Taste.KeepPlaying) return false;
 
         var seen = _context.Select(t => t.Key).Concat(_history.Select(t => t.Key)).ToHashSet();
-        var pool = RecommendedPool().Where(t => seen.Add(t.Key)).ToList();
+        var rules = TasteRules();
+        var here = OfflineMode ? _youtube.WhatIsHere() : _ => true;
+        var pool = RecommendedPool().Where(t => seen.Add(t.Key) && rules.Allows(t) && here(t)).ToList();
         if (pool.Count == 0) { _radioExhausted = true; return false; }
 
         for (var i = pool.Count - 1; i > 0; i--)
@@ -1435,19 +1651,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             (pool[i], pool[j]) = (pool[j], pool[i]);
         }
 
+        _pickedFrom = Math.Min(_pickedFrom, _context.Count);
         foreach (var t in pool.Take(QueuePageSize))
         {
             t.IsLiked = _liked.Contains(t);
             _context.Add(t);
             _order.Add(_context.Count - 1);
         }
-        StatusText = "Playlist finished — playing songs picked for you.";
+        Tell(L.T("That was all. Playing songs picked for you"));
         return true;
     }
 
     /// <summary>Recommended songs to draw autoplay radio from: everything Home has surfaced for you.</summary>
     private List<Track> RecommendedPool() =>
-        HomeSections.SelectMany(s => s.Items)
+        _home.Sections.SelectMany(s => s.Items)
                     .SelectMany(i => i.Tracks ?? Enumerable.Empty<Track>())
                     .ToList();
 
@@ -1463,8 +1680,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         return PlayTrackAsync(_context[_order[_orderPos]]);
     }
 
-    private const string NoAudioDevice = "Windows has no speakers or headphones to play on right now.";
-
     [RelayCommand]
     private void TogglePlay()
     {
@@ -1474,19 +1689,30 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             else if (Tracks.Count > 0) PlayAll();
             return;
         }
+        _pausedWithout = null;
         if (_player.IsPlaying) _player.Pause();
-        else if (_player.Resume()) { if (StatusText == NoAudioDevice) StatusText = ""; }
-        else StatusText = NoAudioDevice;
+        else if (!_player.Resume()) Fail(L.T("No speakers or headphones to play on"), area: "audio");
         IsPlaying = _player.IsPlaying;
         ScheduleSessionSave(); // remember where we paused
     }
 
+    /// <summary>Off, shuffle, smart shuffle (when it's on in Settings), off again.</summary>
     [RelayCommand]
     private void ToggleShuffle()
     {
+        if (Shuffle && !SmartShuffle && _settings.Taste.SmartShuffle)
+        {
+            // The order stays as it is; songs like these are looked for and come in between.
+            SmartShuffle = true;
+            ScheduleSessionSave();
+            _ = MixInPicksAsync();
+            return;
+        }
+        var at = SmartShuffle ? DropSmartPicks() : _orderPos >= 0 && _orderPos < _order.Count ? _order[_orderPos] : -1;
+        SmartShuffle = false;
         Shuffle = !Shuffle;
         if (_order.Count == 0) return;
-        BuildOrder(_order[_orderPos]);
+        if (at >= 0 || !Shuffle) BuildOrder(at); // (off from the very start: the list from its top)
         _youtube.Prefetch(PeekNext());
         RefreshQueue();
     }
@@ -1520,7 +1746,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void SeekToLyric(LyricLine line)
     {
-        if (line.Time is { } t) SeekTo(t.TotalSeconds);
+        if (line.Time is { } t) SeekTo(Math.Max(0, (t + _lyricsShift).TotalSeconds));
     }
 
     private void Tick()
@@ -1534,17 +1760,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             PositionText = Track.Format(pos);
         }
 
+        FollowLyrics();
+    }
+
+    /// <summary>Lights the line being sung.</summary>
+    private void FollowLyrics()
+    {
+        var at = LyricIndexPosition;
         var idx = -1;
         for (var i = 0; i < Lyrics.Count; i++)
         {
-            if (Lyrics[i].Time is { } t && t <= pos + TimeSpan.FromMilliseconds(250)) idx = i;
+            if (Lyrics[i].Time is { } t && t <= at) idx = i;
             else if (Lyrics[i].Time != null) break;
         }
-        if (idx != CurrentLyricIndex)
-        {
-            CurrentLyric = idx >= 0 ? Lyrics[idx] : null;
-            CurrentLyricIndex = idx;
-        }
+        if (idx == CurrentLyricIndex) return;
+        CurrentLyric = idx >= 0 ? Lyrics[idx] : null;
+        CurrentLyricIndex = idx;
     }
 
     private void ClearLyrics()
@@ -1554,8 +1785,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Lyrics.Clear();
         CurrentLyric = null;
         CurrentLyricIndex = -1;
-        LyricsStatus = "";
+        NoLyrics = false;
         IsLyricsLoading = true;
+        OnPropertyChanged(nameof(CanShiftLyrics));
     }
 
     /// <summary>
@@ -1568,20 +1800,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var cts = _lyricsCts = new CancellationTokenSource();
         var refetch = ReferenceEquals(track, _lyricsTrack) && Lyrics.Count > 0;
         _lyricsTrack = track;
+        TakeLyricsShift(track);
         _lyricsDuration = audioDuration;
         if (!refetch)
         {
             Lyrics.Clear();
             CurrentLyric = null;
             CurrentLyricIndex = -1;
-            LyricsStatus = "";
+            NoLyrics = false;
             IsLyricsLoading = true;
         }
         try
         {
-            var lines = await _lyrics.GetAsync(track, audioDuration, cts.Token);
+            var set = await FindLyricsAsync(track, audioDuration, cts.Token);
             if (cts.IsCancellationRequested) return;
-            if (refetch && lines.Count == 0) return; // keep what's showing
+            var found = PickLyrics(track, set);
+            var lines = found?.Lines ?? [];
+            if (refetch && lines.Count == 0 && set.Options.Count == 0) return; // keep what's showing
+            ShowLyricsSource(set, found);
             Lyrics.Clear();
             CurrentLyric = null;
             CurrentLyricIndex = -1;
@@ -1596,14 +1832,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     if (cts.IsCancellationRequested) return;
                 }
             }
-            LyricsStatus = lines.Count == 0 ? "No lyrics found for this song." : "";
+            NoLyrics = lines.Count == 0;
+            OnPropertyChanged(nameof(CanShiftLyrics));
+            _ = TranslateShownAsync();
             if (!_player.HasTrack) ShowRestoredLyricLine(); // paused restored song: its line, not the first
         }
-        catch (Exception) when (!cts.IsCancellationRequested)
+        catch (Exception e) when (!cts.IsCancellationRequested)
         {
+            Log.Warn("lyrics", $"\"{track.Title}\": {Log.Describe(e)}"); // the music is what matters: no notification
             if (!refetch)
             {
-                LyricsStatus = "Couldn't load lyrics.";
+                NoLyrics = true;
                 _lyricsTrack = null; // try again next time it plays
             }
         }
@@ -1617,14 +1856,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Before play is pressed on the restored song, light the line where it will pick up.</summary>
     private void ShowRestoredLyricLine()
     {
-        var idx = -1;
-        for (var i = 0; i < Lyrics.Count; i++)
-        {
-            if (Lyrics[i].Time is { } t && t <= _resumeAt + TimeSpan.FromMilliseconds(250)) idx = i;
-            else if (Lyrics[i].Time != null) break;
-        }
-        CurrentLyric = idx >= 0 ? Lyrics[idx] : null;
-        CurrentLyricIndex = idx;
+        CurrentLyricIndex = -1;
+        FollowLyrics();
     }
 
     public void Dispose()
@@ -1635,6 +1868,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SaveSettings();
         _timer.Stop();
         _player.Dispose();
+        _downloadCts?.Cancel();
+        _local.Dispose();
+        _songPrefs.Flush();
         Storage.Flush(); // session and listening history are written in the background
     }
 }

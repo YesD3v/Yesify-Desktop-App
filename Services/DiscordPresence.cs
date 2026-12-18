@@ -37,7 +37,7 @@ public sealed class DiscordPresence : IDisposable
     {
         try
         {
-            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            using var http = Net.Client(10);
             var json = JsonNode.Parse(await http.GetStringAsync($"https://discord.com/api/v10/applications/{ClientId}/rpc", _cts.Token));
             if ((string?)json?["icon"] is { Length: > 0 } hash && IconUrl(hash) != _icon)
             {
@@ -82,10 +82,15 @@ public sealed class DiscordPresence : IDisposable
                 break;
             case nameof(MainViewModel.IsPlaying):
             case nameof(MainViewModel.DurationSeconds):
+            case nameof(MainViewModel.Speed):
             case nameof(MainViewModel.ShowOnDiscord):
             case nameof(MainViewModel.DiscordShowSong):
             case nameof(MainViewModel.DiscordShowCover):
             case nameof(MainViewModel.DiscordShowProgress):
+            case nameof(MainViewModel.DiscordShowAlbum):
+            case nameof(MainViewModel.DiscordWhilePaused):
+            case nameof(MainViewModel.DiscordButtons):
+            case nameof(MainViewModel.DiscordStatus):
                 Refresh();
                 break;
         }
@@ -105,41 +110,58 @@ public sealed class DiscordPresence : IDisposable
         if (e.PropertyName == nameof(Track.ImageUrl)) Refresh();
     }
 
+    private const string Home = "https://github.com/YesD3v/Yesify-Desktop-App";
+
+    /// <summary>What Discord is told; null for nothing.</summary>
+    internal static JsonObject? Activity(MainViewModel vm, Track? t, string icon)
+    {
+        if (!vm.ShowOnDiscord || t == null || !vm.IsPlaying && !vm.DiscordWhilePaused) return null;
+        var duration = TimeSpan.FromSeconds(Math.Max(vm.DurationSeconds > 1 ? vm.DurationSeconds : 0, t.Duration.TotalSeconds));
+        var song = vm.DiscordShowSong;
+        // The cover would give the song away, so it only shows along with it.
+        var cover = song && vm.DiscordShowCover && t.ImageUrl is { } img && img.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? img : null;
+        var assets = new JsonObject { ["large_image"] = cover ?? icon };
+        if (cover != null || !vm.IsPlaying)
+        {
+            // Yesify's icon in the corner of the cover.
+            assets["small_image"] = icon;
+            assets["small_text"] = vm.IsPlaying ? "Yesify" : "Paused";
+        }
+        if (song && vm.DiscordShowAlbum && t.Album != "YouTube" && Text(t.Album) is { } album) assets["large_text"] = album;
+        else if (!song) assets["large_text"] = "Yesify";
+        // Without the song it's just "Listening to Yesify" (the app's name).
+        var activity = new JsonObject { ["type"] = 2, ["assets"] = assets }; // 2 = Listening
+        if (song)
+        {
+            activity["details"] = Text(t.Title) ?? "Unknown song";
+            activity["state"] = Text(t.Artist) ?? "Unknown artist";
+            // Which of these Discord's lists show next to your name: the app's name, the state or the details.
+            activity["status_display_type"] = vm.DiscordStatus switch { "artist" => 1, "song" => 2, _ => 0 };
+        }
+        if (vm.DiscordShowProgress && vm.IsPlaying && duration > TimeSpan.Zero)
+        {
+            // Discord counts in real time: at another speed the song takes longer or shorter.
+            var start = DateTimeOffset.UtcNow - vm.PlaybackPosition / AudioEffects.Speed;
+            activity["timestamps"] = new JsonObject
+            {
+                ["start"] = start.ToUnixTimeMilliseconds(),
+                ["end"] = (start + duration / AudioEffects.Speed).ToUnixTimeMilliseconds(),
+            };
+        }
+        if (vm.DiscordButtons)
+        {
+            var buttons = new JsonArray();
+            if (song && !t.IsLocal && t.YouTubeId is { } id) buttons.Add(new JsonObject { ["label"] = "Play this song", ["url"] = "https://music.youtube.com/watch?v=" + id });
+            buttons.Add(new JsonObject { ["label"] = "Get Yesify", ["url"] = Home });
+            activity["buttons"] = buttons;
+        }
+        return activity;
+    }
+
     /// <summary>Works out what to show (on the UI thread) and hands it to the connection.</summary>
     private void Refresh()
     {
-        var t = _track;
-        JsonNode? activity = null;
-        if (_vm.ShowOnDiscord && t != null && _vm.IsPlaying)
-        {
-            var duration = TimeSpan.FromSeconds(Math.Max(_vm.DurationSeconds > 1 ? _vm.DurationSeconds : 0, t.Duration.TotalSeconds));
-            var start = DateTimeOffset.UtcNow - _vm.PlaybackPosition;
-            var song = _vm.DiscordShowSong;
-            // The cover would give the song away, so it only shows along with it.
-            var cover = song && _vm.DiscordShowCover && t.ImageUrl is { } img && img.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? img : null;
-            var assets = new JsonObject { ["large_image"] = cover ?? Icon };
-            if (cover != null)
-            {
-                // Yesify's icon in the corner of the cover.
-                assets["small_image"] = Icon;
-                assets["small_text"] = "Yesify";
-            }
-            if (song && Text(t.Album) is { } album) assets["large_text"] = album;
-            else if (!song) assets["large_text"] = "Yesify";
-            // Without the song it's just "Listening to Yesify" (the app's name).
-            activity = new JsonObject { ["type"] = 2, ["assets"] = assets }; // 2 = Listening
-            if (song)
-            {
-                activity["details"] = Text(t.Title) ?? "Unknown song";
-                activity["state"] = Text(t.Artist) ?? "Unknown artist";
-            }
-            if (_vm.DiscordShowProgress && duration > TimeSpan.Zero)
-                activity["timestamps"] = new JsonObject
-                {
-                    ["start"] = start.ToUnixTimeMilliseconds(),
-                    ["end"] = (start + duration).ToUnixTimeMilliseconds(),
-                };
-        }
+        var activity = Activity(_vm, _track, Icon);
 
         lock (_lock)
         {

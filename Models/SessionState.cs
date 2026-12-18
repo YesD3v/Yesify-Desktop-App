@@ -18,5 +18,8 @@ public sealed class SessionState
     public Track? Current { get; set; }
     public double PositionSeconds { get; set; }
     public bool Shuffle { get; set; }
+    public bool SmartShuffle { get; set; }
+    /// <summary>Where in <see cref="Context"/> smart shuffle's songs are.</summary>
+    public List<int> Picks { get; set; } = [];
     public RepeatMode Repeat { get; set; }
 }

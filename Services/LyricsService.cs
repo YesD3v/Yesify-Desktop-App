@@ -16,42 +16,284 @@ namespace Yesify.Services;
 /// <list type="number">
 /// <item>NetEase Cloud Music's public lyrics, which time every word ("yrc"), for a perfect word-by-word sweep;</item>
 /// <item>LRCLIB (https://lrclib.net), a free open database, timed per line (word timing is then estimated);</item>
+/// <item>YouTube Music's own, timed per line for the very recording that plays;</item>
 /// <item>unsynced lyrics as a last resort.</item>
 /// </list>
+/// All that was found is kept, so switching to another place's lyrics is instant.
 /// </summary>
+/// <param name="From">"netease-words", "netease", "lrclib" or "youtube".</param>
+/// <param name="Kind">"words" (every word timed), "lines" or "plain" (not timed).</param>
+public sealed record LyricsOption(string From, string Kind, List<LyricLine> Lines)
+{
+    public static string NameOf(string from) => from switch
+    {
+        "netease-words" or "netease" => "NetEase",
+        "lrclib" => "LRCLIB",
+        "youtube" => "YouTube Music",
+        _ => from,
+    };
+}
+
+/// <summary>Everything found for a song, the best first.</summary>
+public sealed class LyricsSet
+{
+    public List<LyricsOption> Options { get; } = [];
+
+    /// <summary>YouTube Music is only asked when the others have nothing timed, or when it's wanted.</summary>
+    public bool AskedYouTube { get; set; }
+
+    /// <param name="from">The place picked for this very song ("none" for no lyrics at all); null for no pick.</param>
+    /// <param name="first">The place to look at first (Settings); null for whatever is best.</param>
+    public LyricsOption? Pick(string? from, string? first = null)
+    {
+        if (from == "none") return null;
+        if (from != null && Options.Find(o => o.From == from) is { } picked) return picked;
+        if (first != null && Options.Find(o => o.From.StartsWith(first, StringComparison.Ordinal) && o.Kind != "plain") is { } wanted) return wanted;
+        return Options.FirstOrDefault();
+    }
+}
+
 public sealed partial class LyricsService
 {
     /// <summary>How far a lyrics version's length may be from the audio's and still line up.</summary>
     private static readonly TimeSpan LengthTolerance = TimeSpan.FromSeconds(3);
 
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private readonly HttpClient _http = Net.Client(15);
 
     public LyricsService()
     {
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Yesify/1.0");
     }
 
+    // ---------------------------------------------------------------- remembered songs
+
+    /// <summary>Lyrics fetched for one length of a song fit another this close to it.</summary>
+    private static readonly TimeSpan SameLength = TimeSpan.FromSeconds(1);
+    private const int Remembered = 40;
+    private readonly LinkedList<(string Key, TimeSpan Length, Task<LyricsSet> Lines)> _recent = new();
+
+    /// <summary>Whether a song's lyrics are here already (and finished), so they can show at once.</summary>
+    public bool IsReady(Track track, TimeSpan duration) => Find(track, duration)?.IsCompletedSuccessfully == true;
+
+    private Task<LyricsSet>? Find(Track track, TimeSpan duration)
+    {
+        lock (_recent)
+        {
+            for (var node = _recent.First; node != null; node = node.Next)
+            {
+                if (node.Value.Key != track.Key || (node.Value.Length - duration).Duration() > SameLength) continue;
+                _recent.Remove(node);
+                if (node.Value.Lines.IsFaulted || node.Value.Lines.IsCanceled) return null;
+                _recent.AddFirst(node);
+                return node.Value.Lines;
+            }
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The song's lyrics for this length of audio: remembered, on their way (a preload joins the real
+    /// request), or fetched now. Nothing found is remembered too; a failed lookup isn't.
+    /// </summary>
     /// <param name="audioDuration">Length of the actual audio file; lyrics must match it to be in sync.</param>
-    public async Task<List<LyricLine>> GetAsync(Track track, TimeSpan audioDuration, CancellationToken ct)
+    public Task<LyricsSet> GetAsync(Track track, TimeSpan audioDuration, CancellationToken ct)
     {
         var duration = audioDuration > TimeSpan.Zero ? audioDuration : track.Duration;
+        var lines = Find(track, duration);
+        if (lines == null)
+        {
+            // Not tied to the caller's token: skipping back to the song finds it done.
+            lines = Task.Run(() => FetchAsync(track, duration, CancellationToken.None));
+            lock (_recent)
+            {
+                _recent.AddFirst((track.Key, duration, lines));
+                while (_recent.Count > Remembered) _recent.RemoveLast();
+            }
+        }
+        return lines.WaitAsync(ct);
+    }
 
+    /// <summary>Makes sure YouTube Music has been asked too (the others always are).</summary>
+    public async Task<LyricsSet> AskYouTubeAsync(Track track, LyricsSet set, CancellationToken ct)
+    {
+        if (set.AskedYouTube || track.YouTubeId == null) return set;
+        var found = await GetYouTubeAsync(track, ct);
+        lock (set)
+        {
+            if (set.AskedYouTube) return set;
+            set.AskedYouTube = true;
+            if (found != null) set.Options.Add(found with { Lines = Clean(found.Lines) });
+            Sort(set);
+        }
+        return set;
+    }
+
+    private static void Sort(LyricsSet set)
+    {
+        var sorted = set.Options.OrderBy(o => (o.Kind, o.From) switch
+        {
+            ("words", _) => 0,
+            ("lines", "lrclib") => 1,
+            ("lines", "youtube") => 2,
+            ("lines", _) => 3,
+            (_, "lrclib") => 4,
+            _ => 5,
+        }).ToList();
+        set.Options.Clear();
+        set.Options.AddRange(sorted);
+    }
+
+    // ---------------------------------------------------------------- kept for songs that are on this PC
+
+    private static readonly string KeptDir = System.IO.Path.Combine(Storage.AppDataDir, "lyrics");
+
+    /// <summary>Whether a song's lyrics are kept on disk, so it has them without the internet too.</summary>
+    public Func<Track, bool>? KeepFor { get; set; }
+
+    private static string KeptFile(Track track) =>
+        System.IO.Path.Combine(KeptDir, Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(track.Key))) + ".json");
+
+    private static LyricsSet? ReadKept(Track track)
+    {
+        try
+        {
+            var file = KeptFile(track);
+            if (!System.IO.File.Exists(file)) return null;
+            var options = System.Text.Json.JsonSerializer.Deserialize<List<LyricsOption>>(System.IO.File.ReadAllText(file));
+            if (options is not { Count: > 0 }) return null;
+            var set = new LyricsSet { AskedYouTube = options.Any(o => o.From == "youtube") };
+            set.Options.AddRange(options);
+            return set;
+        }
+        catch { return null; }
+    }
+
+    private static void Keep(Track track, LyricsSet set)
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(KeptDir);
+            System.IO.File.WriteAllText(KeptFile(track), System.Text.Json.JsonSerializer.Serialize(set.Options));
+        }
+        catch (Exception e) { Log.Info("lyrics", $"couldn't keep them: {Log.Describe(e)}"); }
+    }
+
+    /// <summary>The download was removed: its lyrics go as well.</summary>
+    public static void Drop(Track track)
+    {
+        try { System.IO.File.Delete(KeptFile(track)); }
+        catch { /* it wasn't there */ }
+    }
+
+    private async Task<LyricsSet> FetchAsync(Track track, TimeSpan duration, CancellationToken ct)
+    {
+        var keep = KeepFor?.Invoke(track) == true;
+        if (Net.IsOff && keep && ReadKept(track) is { } here) return here;
+        try
+        {
+            var set = await AskAllAsync(track, duration, ct);
+            if (keep && set.Options.Count > 0) Keep(track, set);
+            return set;
+        }
+        catch when (keep && ReadKept(track) is { } kept) { return kept; }
+    }
+
+    private async Task<LyricsSet> AskAllAsync(Track track, TimeSpan duration, CancellationToken ct)
+    {
         // Ask both at once; either may be down or have nothing.
-        var netEaseTask = Quietly(() => GetNetEaseAsync(track, duration, ct), (null, null, TimeSpan.MaxValue));
-        var lrclibTask = Quietly(() => GetLrclibAsync(track, duration, ct), []);
+        var failed = 0;
+        async Task<T> Ask<T>(Func<Task<T>> work, T none)
+        {
+            try { return await work(); }
+            catch (Exception e)
+            {
+                Interlocked.Increment(ref failed);
+                Log.Info("lyrics", $"\"{track.Title}\": {Log.Describe(e)}");
+                return none;
+            }
+        }
+        var netEaseTask = Ask<(List<LyricLine>? Words, List<LyricLine>? Lines, TimeSpan LengthDiff)>(() => GetNetEaseAsync(track, duration, ct), (null, null, TimeSpan.MaxValue));
+        var lrclibTask = Ask<List<LyricLine>>(() => GetLrclibAsync(track, duration, ct), []);
         await Task.WhenAll(netEaseTask, lrclibTask);
         ct.ThrowIfCancellationRequested();
         var (words, lines, lengthDiff) = netEaseTask.Result;
         var lrclib = lrclibTask.Result;
-        var lrclibSynced = lrclib.Any(l => l.Time != null);
 
+        var set = new LyricsSet();
+        void Add(string from, string kind, List<LyricLine>? found)
+        {
+            if (found is { Count: > 0 } && Clean(found) is { Count: > 0 } clean) set.Options.Add(new LyricsOption(from, kind, clean));
+        }
         // Word timing is unforgiving: only use it when NetEase's version is the same length as our audio
         // (within 1 s).
-        if (words is { Count: > 0 } && lengthDiff <= TimeSpan.FromSeconds(1)) return Clean(words);
+        if (lengthDiff <= TimeSpan.FromSeconds(1)) Add("netease-words", "words", words);
+        Add("lrclib", lrclib.Any(l => l.Time != null) ? "lines" : "plain", lrclib);
+        Add("netease", "lines", lines);
+        Sort(set);
 
-        if (lrclibSynced) return Clean(lrclib);
-        if (lines is { Count: > 0 }) return Clean(lines); // line-timed beats unsynced
-        return Clean(lrclib);
+        // Nothing that's sure to fit: YouTube Music's are for the very recording that plays.
+        if (set.Options.FirstOrDefault() is null or { Kind: "plain" } or { From: "netease" }) await Ask(() => AskYouTubeAsync(track, set, ct), set);
+        if (failed > 0 && set.Options.Count == 0) throw new HttpRequestException("The lyrics services didn't answer");
+        return set;
+    }
+
+    // ---------------------------------------------------------------- YouTube Music
+
+    private async Task<LyricsOption?> GetYouTubeAsync(Track track, CancellationToken ct)
+    {
+        // The song's page says where its lyrics are; only the phone app gets them timed.
+        var page = await AskMusicAsync("next", new JsonObject { ["videoId"] = track.YouTubeId, ["isAudioOnly"] = true }, phone: false, ct);
+        var tabs = page?["contents"]?["singleColumnMusicWatchNextResultsRenderer"]?["tabbedRenderer"]?["watchNextTabbedResultsRenderer"]?["tabs"]?.AsArray();
+        var id = tabs?.Select(t => (string?)t?["tabRenderer"]?["endpoint"]?["browseEndpoint"]?["browseId"]).FirstOrDefault(b => b?.StartsWith("MPLY", StringComparison.Ordinal) == true);
+        if (id == null) return null;
+
+        var json = await AskMusicAsync("browse", new JsonObject { ["browseId"] = id }, phone: true, ct);
+        var timed = json?["contents"]?["elementRenderer"]?["newElement"]?["type"]?["componentType"]?["model"]?["timedLyricsModel"]?["lyricsData"]?["timedLyricsData"]?.AsArray();
+        if (timed is { Count: > 0 })
+        {
+            static TimeSpan At(JsonNode? line, string name) => TimeSpan.FromMilliseconds(long.TryParse((string?)line?["cueRange"]?[name], out var ms) ? ms : 0);
+            return new LyricsOption("youtube", "lines", FromLines(timed.OfType<JsonNode>().Select(l => (At(l, "startTimeMilliseconds"), At(l, "endTimeMilliseconds"), ((string?)l["lyricLine"] ?? "").Trim())).ToList()));
+        }
+        var text = (string?)json?["contents"]?["sectionListRenderer"]?["contents"]?[0]?["musicDescriptionShelfRenderer"]?["description"]?["runs"]?[0]?["text"];
+        return string.IsNullOrWhiteSpace(text) ? null : new LyricsOption("youtube", "plain", text.Split('\n').Select(l => Plain(l.TrimEnd('\r'))).ToList());
+    }
+
+    private static List<LyricLine> FromLines(List<(TimeSpan Start, TimeSpan End, string Text)> found)
+    {
+        var lines = new List<LyricLine>();
+        for (var i = 0; i < found.Count; i++)
+        {
+            var (start, end, text) = found[i];
+            var next = i + 1 < found.Count ? found[i + 1].Start : end;
+            if (IsMusic(text))
+            {
+                lines.Add(new LyricLine(start, "") { IsBreak = true, End = next });
+                continue;
+            }
+            if (lines.Count == 0 && start > TimeSpan.FromSeconds(4)) lines.Add(new LyricLine(TimeSpan.Zero, "") { IsBreak = true, End = start }); // intro
+            lines.Add(new LyricLine(start, text) { End = end, Words = Spread(text, start, end) });
+            if (next - end > TimeSpan.FromSeconds(5)) lines.Add(new LyricLine(end + TimeSpan.FromMilliseconds(500), "") { IsBreak = true, End = next });
+        }
+        return lines;
+    }
+
+    private async Task<JsonNode?> AskMusicAsync(string endpoint, JsonObject body, bool phone, CancellationToken ct)
+    {
+        body["context"] = new JsonObject
+        {
+            ["client"] = phone
+                ? new JsonObject { ["clientName"] = "ANDROID_MUSIC", ["clientVersion"] = "7.21.50", ["androidSdkVersion"] = 34, ["osName"] = "Android", ["osVersion"] = "14", ["hl"] = "en", ["gl"] = "US" }
+                : new JsonObject { ["clientName"] = "WEB_REMIX", ["clientVersion"] = "1.20250101.01.00", ["hl"] = "en", ["gl"] = "US" },
+        };
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false")
+        {
+            Content = new StringContent(body.ToJsonString(), System.Text.Encoding.UTF8, "application/json"),
+        };
+        if (phone) req.Headers.TryAddWithoutValidation("User-Agent", "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 14) gzip");
+        else req.Headers.Add("Origin", "https://music.youtube.com");
+        using var resp = await _http.SendAsync(req, ct);
+        resp.EnsureSuccessStatusCode();
+        return JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct));
     }
 
     // ---------------------------------------------------------------- tidying up
@@ -212,13 +454,6 @@ public sealed partial class LyricsService
             result.Add(w with { Text = text });
         }
         return result;
-    }
-
-    private static async Task<T> Quietly<T>(Func<Task<T>> work, T fallback)
-    {
-        try { return await work(); }
-        catch (OperationCanceledException) { throw; }
-        catch { return fallback; }
     }
 
     // ---------------------------------------------------------------- LRCLIB
@@ -474,7 +709,7 @@ public sealed partial class LyricsService
             var (time, text, stamped) = raw[i];
             var next = i + 1 < raw.Count ? raw[i + 1].Time : time + TimeSpan.FromSeconds(6);
             // Empty lines and lines that are only music symbols ("♪") mark instrumental breaks.
-            if (text.All(ch => char.IsWhiteSpace(ch) || "♪♫♬♩🎵🎶".Contains(ch)))
+            if (IsMusic(text))
             {
                 lines.Add(new LyricLine(time, "") { IsBreak = true, End = next });
                 continue;
@@ -483,6 +718,8 @@ public sealed partial class LyricsService
         }
         return lines;
     }
+
+    private static bool IsMusic(string text) => text.All(ch => char.IsWhiteSpace(ch) || "♪♫♬♩🎵🎶".Contains(ch));
 
     private static List<LyricWord> FromStamps(List<(TimeSpan Start, string Word)> stamped, TimeSpan lineEnd)
     {

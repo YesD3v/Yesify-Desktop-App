@@ -23,13 +23,46 @@ public sealed partial class Track : ObservableObject
     // Set when the track came from YouTube directly, or once a Spotify track has been matched.
     public string? YouTubeId { get; set; }
 
+    /// <summary>A song from your own files: where it is on this PC. Everything else is null.</summary>
+    public string? LocalPath { get; init; }
+
+    [JsonIgnore] public bool IsLocal => LocalPath != null;
+
     /// <summary>YouTube Music links, when the song came from there (for "Go to artist / album").</summary>
     public string? ArtistId { get; init; }
     public string? AlbumId { get; init; }
 
+    /// <summary>"496M plays", in YouTube Music's lists of an artist's songs.</summary>
+    [JsonIgnore] public string Plays { get; init; } = "";
+
     [ObservableProperty]
     [property: JsonIgnore]
     private bool _isLiked;
+
+    /// <summary>Downloaded to play offline (shown with a mark in song lists).</summary>
+    [ObservableProperty]
+    [property: JsonIgnore]
+    private bool _isDownloaded;
+
+    /// <summary>Smart shuffle mixed it in (marked in the queue).</summary>
+    [ObservableProperty]
+    [property: JsonIgnore]
+    private bool _isSmartPick;
+
+    /// <summary>Offline mode is on and this song isn't on this PC (shown faded).</summary>
+    [ObservableProperty]
+    [property: JsonIgnore]
+    private bool _isAway;
+
+    /// <summary>The artist's photo, once it's been looked up (the playing song's).</summary>
+    [ObservableProperty]
+    [property: JsonIgnore]
+    private string? _artistImage;
+
+    /// <summary>Where its row is in the card an album's songs sit in.</summary>
+    [ObservableProperty]
+    [property: JsonIgnore]
+    private CardPlace _card;
 
     /// <summary>On an album page: a song you haven't saved anywhere (shown grayed out).</summary>
     [ObservableProperty]
@@ -48,13 +81,16 @@ public sealed partial class Track : ObservableObject
 
     /// <summary>Identity used for Liked Songs, stable across different playlists.</summary>
     [JsonIgnore]
-    public string Key => SpotifyId != null ? "sp:" + SpotifyId
+    public string Key => LocalPath != null ? "file:" + LocalPath.ToLowerInvariant()
+        : SpotifyId != null ? "sp:" + SpotifyId
         : YouTubeId != null && Album == "YouTube" ? "yt:" + YouTubeId
         : $"{Artist}|{Title}".ToLowerInvariant();
 
     public static string Format(TimeSpan t) =>
         t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : $"{(int)t.TotalMinutes}:{t.Seconds:00}";
 }
+
+public enum CardPlace { None, Top, Middle, Bottom, Only }
 
 // Stored in settings.json by number; keep these values stable.
 public enum CollectionKind
@@ -76,14 +112,32 @@ public sealed class PlaylistInfo
     public string Owner { get; init; } = "";
     public string? ImageUrl { get; init; }
     public CollectionKind Kind { get; init; } = CollectionKind.Playlist;
+    /// <summary>When it was added to your library (unknown for ones added before this was kept).</summary>
+    public DateTime? Added { get; set; }
 }
 
 /// <summary>
 /// One lyric line. Synced lines have <see cref="Time"/> and <see cref="End"/>; their <see cref="Words"/> carry
 /// per-word timing (exact when the source has it, otherwise spread over the line) for the karaoke sweep.
 /// </summary>
-public sealed record LyricLine(TimeSpan? Time, string Text)
+public sealed record LyricLine(TimeSpan? Time, string Text) : System.ComponentModel.INotifyPropertyChanged
 {
+    private string? _translation;
+
+    /// <summary>The line in your language (Settings, Lyrics), once it's there.</summary>
+    public string? Translation
+    {
+        get => _translation;
+        set
+        {
+            if (_translation == value) return;
+            _translation = value;
+            PropertyChanged?.Invoke(this, new(nameof(Translation)));
+        }
+    }
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
     public TimeSpan? End { get; set; }
     public IReadOnlyList<LyricWord> Words { get; set; } = [];
 
@@ -110,7 +164,10 @@ public sealed record LyricWord(string Text, TimeSpan Start, TimeSpan End, bool I
 
 public enum QueueSource { Queued, Context, History }
 
-/// <summary>A row in the Queue panel; <see cref="Index"/> points into the list it came from.</summary>
+/// <summary>
+/// A row in the Queue panel; <see cref="Index"/> points into the list it came from (for a played song it's 0: the
+/// song itself tells the rows apart).
+/// </summary>
 public sealed record QueueItem(Track Track, QueueSource Source, int Index);
 
 /// <summary>Placeholder item: the header at the top of the song list.</summary>
@@ -119,10 +176,8 @@ public sealed class HeaderMarker;
 /// <summary>Library page (virtualized): the title and toolbar, a row of tiles (or one list row), the matching songs.</summary>
 public sealed class LibraryHeaderMarker;
 public sealed class LibrarySongsMarker;
+public sealed class LibraryEndMarker;
 public sealed record LibraryRowGroup(IReadOnlyList<LibraryItem> Items, bool IsList);
-
-/// <summary>Placeholder item: the "More songs" divider on Search, above the results found beyond your library.</summary>
-public sealed class SearchMoreMarker;
 
 /// <summary>Placeholder item: rows of tiles above the songs (and the songs' label).</summary>
 public sealed class TopSectionsMarker;
@@ -130,7 +185,7 @@ public sealed class TopSectionsMarker;
 /// <summary>Placeholder item: rows of tiles under the songs (an artist's albums, search's albums and playlists).</summary>
 public sealed class SectionsMarker;
 
-public enum LibraryItemKind { Liked, UserPlaylist, Saved, NewPlaylist, Import, Album }
+public enum LibraryItemKind { Liked, UserPlaylist, Saved, NewPlaylist, Import, Album, Local, Downloads }
 
 /// <summary>A tile in the Library grid.</summary>
 public sealed record LibraryItem(LibraryItemKind Kind, string Title, string Subtitle, string? Image, string? Id = null, PlaylistInfo? Saved = null, Track? AlbumTrack = null)
@@ -145,6 +200,8 @@ public sealed record LibraryItem(LibraryItemKind Kind, string Title, string Subt
     public string PinKey => Kind switch
     {
         LibraryItemKind.Liked => "liked",
+        LibraryItemKind.Local => "local",
+        LibraryItemKind.Downloads => "downloads",
         LibraryItemKind.UserPlaylist => "user:" + Id,
         LibraryItemKind.Saved => "saved:" + Id,
         _ => Id ?? Title,

@@ -19,7 +19,11 @@ public sealed record MusicLink(MusicService Service, string Kind, string Id, str
     public string ServiceName => MusicLinks.Name(Service);
 
     /// <summary>"Apple Music playlist", "Deezer album", "SoundCloud song"...</summary>
-    public string Description => Kind == "short" ? $"{ServiceName} link" : $"{ServiceName} {Kind}";
+    public string Description => Kind switch
+    {
+        "playlist" => L.F($"{ServiceName} playlist"), "album" => L.F($"{ServiceName} album"), "song" => L.F($"{ServiceName} song"), "short" => L.F($"{ServiceName} link"),
+        _ => $"{ServiceName} {Kind}",
+    };
 }
 
 /// <summary>
@@ -31,10 +35,7 @@ public sealed record MusicLink(MusicService Service, string Kind, string Id, str
 /// </summary>
 public sealed partial class MusicLinks
 {
-    private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = true, AutomaticDecompression = DecompressionMethods.All })
-    {
-        Timeout = TimeSpan.FromSeconds(20),
-    };
+    private readonly HttpClient _http = Net.Compressed(20);
 
     public MusicLinks()
     {
@@ -228,7 +229,7 @@ public sealed partial class MusicLinks
             ImageUrl = cover,
             Kind = isAlbum ? CollectionKind.AppleAlbum : CollectionKind.ApplePlaylist,
         };
-        var note = !isAlbum && total > tracks.Count ? $"first {tracks.Count} of {total} songs" : null;
+        var note = !isAlbum && total > tracks.Count ? L.F($"first {tracks.Count} of {total} songs") : null;
         return new Collection(info, tracks, note);
     }
 
@@ -304,7 +305,7 @@ public sealed partial class MusicLinks
             ImageUrl = SoundCloudArt((string?)set["artwork_url"]) ?? tracks.FirstOrDefault()?.ImageUrl,
             Kind = CollectionKind.SoundCloudPlaylist,
         };
-        var note = total > tracks.Count ? $"first {tracks.Count} of {total} songs" : null;
+        var note = total > tracks.Count ? L.F($"first {tracks.Count} of {total} songs") : null;
         return new Collection(info, tracks, note);
     }
 

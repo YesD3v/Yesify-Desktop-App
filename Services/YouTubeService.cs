@@ -16,6 +16,9 @@ using Yesify.Models;
 
 namespace Yesify.Services;
 
+/// <summary>Something found on YouTube for a song from another app.</summary>
+public sealed record SongMatch(string VideoId, string Title, string Artists, TimeSpan? Duration, bool? IsExplicit, bool FromMusic, string? ImageUrl);
+
 /// <summary>
 /// Finds and downloads audio for tracks from YouTube via YoutubeExplode (see YouTubeService.Stream.cs for how
 /// songs start before they're downloaded). With the cache on, finished songs are kept on disk so replays start
@@ -29,7 +32,7 @@ public sealed partial class YouTubeService
     public static long MaxCacheBytes { get; set; } = 100L * 1024 * 1024;
     private const string StatsFile = "audio-cache.json";
 
-    private static readonly string CacheDir = Path.Combine(Storage.LocalDir, "cache");
+    private static string CacheDir => StoragePlace.Cache;
 
     private static readonly string[] Unwanted =
         ["live", "cover", "karaoke", "remix", "sped up", "slowed", "nightcore", "8d", "instrumental", "reaction", "acoustic", "1 hour", "loop",
@@ -37,7 +40,6 @@ public sealed partial class YouTubeService
 
     private static readonly TimeSpan DownloadTimeout = TimeSpan.FromSeconds(90);
 
-    private readonly YoutubeClient _yt = new();
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _downloads = new();
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _matches = new();
 
@@ -89,9 +91,13 @@ public sealed partial class YouTubeService
         return await lazy.Value.WaitAsync(ct);
     }
 
+    /// <summary>The video picked by hand for a song, if one was (see MainViewModel.Review.cs).</summary>
+    public Func<Track, string?>? PickedVideo { get; set; }
+
     /// <summary>The YouTube video a song plays (matched and cached for Spotify songs).</summary>
     public async Task<string> VideoIdAsync(Track track, CancellationToken ct)
     {
+        if (PickedVideo?.Invoke(track) is { } picked) return track.YouTubeId = picked;
         // Spotify songs always go through the matcher (instant once matched), so a wrong video saved in a
         // playlist or session by an older version gets replaced.
         if (track.YouTubeId == null || track.SpotifyId != null)
@@ -118,7 +124,7 @@ public sealed partial class YouTubeService
             {
                 return await DownloadAsync(videoId);
             }
-            catch (Exception e) when (e is not InvalidOperationException)
+            catch (Exception e) when (e is not (InvalidOperationException or YouTubeRefusedException))
             {
                 // Network hiccups and stalled streams usually succeed on a fresh attempt.
                 return await DownloadAsync(videoId);
@@ -132,8 +138,7 @@ public sealed partial class YouTubeService
 
     // ---------------------------------------------------------------- stream lookup
     //
-    // Measured: finding a video's audio stream (YoutubeExplode's manifest) takes 2.5-4 s, while downloading
-    // the song itself takes 0.3-0.5 s. So the lookup is what makes a song slow to start, and it's done ahead
+    // Finding a video's audio takes longer than downloading its first part, so it's done ahead
     // of time where possible: for the next songs as soon as one starts, and for a song the pointer rests on.
     // Results are kept for a few hours (YouTube's stream links last about six).
 
@@ -149,6 +154,7 @@ public sealed partial class YouTubeService
         if (_streams.TryGetValue(videoId, out var hit) && DateTime.UtcNow - hit.At < StreamLinkLife && !hit.Task.IsFaulted && !hit.Task.IsCanceled)
             return hit.Task;
         var task = LookUpStreamAsync(videoId);
+        Observe(task); // already in the log; not everyone who starts a lookup waits for it
         _streams[videoId] = (task, DateTime.UtcNow);
         if (_streams.Count > 300)
             foreach (var old in _streams.Where(kv => DateTime.UtcNow - kv.Value.At > StreamLinkLife).Select(kv => kv.Key).ToList())
@@ -156,9 +162,12 @@ public sealed partial class YouTubeService
         return task;
     }
 
+    private static void Observe(Task task) =>
+        task.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+
     /// <summary>
-    /// Looks the audio up, trying again after a short pause when YouTube refuses or times out (it does,
-    /// now and then, for a minute): three tries in all. A video YouTube won't play at all isn't retried.
+    /// Looks the audio up (see YouTubeService.Lookup.cs), trying once more after a short pause when the
+    /// connection or YouTube hiccups. A video YouTube won't play at all isn't retried.
     /// </summary>
     private async Task<IStreamInfo> LookUpStreamAsync(string videoId)
     {
@@ -172,10 +181,10 @@ public sealed partial class YouTubeService
                     Log.Info("youtube", $"lookup {videoId} took {clock.ElapsedMilliseconds} ms ({attempt} tries)");
                 return stream;
             }
-            catch (Exception e) when (attempt < 3 && e is not (YoutubeExplode.Exceptions.VideoUnplayableException or InvalidOperationException))
+            catch (Exception e) when (attempt < 2 && e is not (YoutubeExplode.Exceptions.VideoUnplayableException or InvalidOperationException or YouTubeRefusedException))
             {
-                Log.Warn("youtube", $"lookup {videoId} failed, try {attempt} of 3: {Log.Describe(e)}");
-                await Task.Delay(attempt == 1 ? 700 : 2500);
+                Log.Warn("youtube", $"lookup {videoId} failed, try {attempt} of 2: {Log.Describe(e)}");
+                await Task.Delay(1000);
             }
             catch (Exception e)
             {
@@ -189,13 +198,24 @@ public sealed partial class YouTubeService
     {
         using var busy = Log.Busy("youtube lookup");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var manifest = await _yt.Videos.Streams.GetManifestAsync(videoId, timeout.Token);
-        var audio = manifest.GetAudioOnlyStreams().ToList();
-        _audioLists[videoId] = audio.ToList<IStreamInfo>();
+        List<IStreamInfo>? audio = null;
+        try { audio = await LookUpDirectAsync(videoId, timeout.Token); }
+        catch (Exception e) when (e is not (YouTubeRefusedException or OperationCanceledException))
+        {
+            Log.Warn("youtube", $"direct lookup {videoId} failed, trying the library: {Log.Describe(e)}");
+        }
+        audio ??= await LookUpWithLibraryAsync(videoId, timeout.Token);
+        if (audio.Count == 0) throw new InvalidOperationException("No audio stream available for this video.");
+        _audioLists[videoId] = audio;
         if (_audioLists.Count > 300)
             foreach (var old in _audioLists.Keys.Where(k => !_streams.ContainsKey(k)).ToList()) _audioLists.TryRemove(old, out _);
-        // The chosen quality: Opus (WebM, Windows decodes it) for High, the smallest Opus for Data saver,
-        // otherwise the standard AAC (mp4), which every Windows decodes.
+        return PickStream(audio);
+    }
+
+    /// <summary>The chosen quality: Opus (WebM, Windows decodes it) for High, the smallest Opus for Data saver,
+    /// otherwise the standard AAC (mp4), which every Windows decodes.</summary>
+    private IStreamInfo PickStream(IReadOnlyList<IStreamInfo> audio)
+    {
         var mp4 = audio.Where(s => s.Container == Container.Mp4).ToList();
         var pick = Effective switch
         {
@@ -205,9 +225,7 @@ public sealed partial class YouTubeService
                 : mp4.OrderBy(s => s.Bitrate).FirstOrDefault(),
             _ => null,
         };
-        return pick ?? mp4.OrderByDescending(s => s.Bitrate).FirstOrDefault()
-               ?? audio.OrderByDescending(s => s.Bitrate).FirstOrDefault()
-               ?? throw new InvalidOperationException("No audio stream available for this video.");
+        return pick ?? mp4.OrderByDescending(s => s.Bitrate).FirstOrDefault() ?? audio.OrderByDescending(s => s.Bitrate).First();
     }
 
     /// <summary>
@@ -216,12 +234,13 @@ public sealed partial class YouTubeService
     /// </summary>
     public void Warm(Track? track)
     {
-        if (track == null || (track.SpotifyId != null && string.IsNullOrWhiteSpace(track.Title))) return;
+        if (track == null || track.IsLocal || (track.SpotifyId != null && string.IsNullOrWhiteSpace(track.Title))) return;
         _ = Task.Run(async () =>
         {
             if (!await _warmGate.WaitAsync(0)) return; // busy: the pointer has moved on anyway
             try
             {
+                if (Offline.Find(track) != null) return;
                 var id = await VideoIdAsync(track, CancellationToken.None);
                 if (CachedFile(id) != null || _buffers.ContainsKey(id)) return;
                 var full = StreamAsync(id); // slow: started now, it's often done by the time it's needed
@@ -321,7 +340,7 @@ public sealed partial class YouTubeService
     // ---------------------------------------------------------------- matching
 
     /// <summary>A search hit from either YouTube Music (clean song titles) or regular YouTube.</summary>
-    private sealed record Candidate(string VideoId, string Title, string Artists, TimeSpan? Duration, bool? IsExplicit, bool FromMusic);
+    private sealed record Candidate(string VideoId, string Title, string Artists, TimeSpan? Duration, bool? IsExplicit, bool FromMusic, string? ImageUrl = null);
 
     // v3: matches made before every credited artist was searched (and wrong artists penalised) may be a
     // different song with the same title; v2 also predates telling explicit and clean versions apart.
@@ -330,14 +349,73 @@ public sealed partial class YouTubeService
     private readonly ConcurrentDictionary<string, string> _matchCache =
         new(Storage.Load<Dictionary<string, string>>(MatchCacheFile));
     private readonly object _matchSaveLock = new();
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private readonly HttpClient _http = Net.Client(15);
 
     private async Task<string> FindVideoIdAsync(Track track, CancellationToken ct)
     {
         if (_matchCache.TryGetValue(track.Key, out var known)) return known;
-
         var title = CleanTitle(track.Title);
+        var scored = await CandidatesAsync(track, title, ct);
+        return Remember(track, BestOf(scored, track, title) ?? throw new InvalidOperationException($"couldn't find \"{track.Artist} - {title}\" on YouTube"));
+    }
 
+    private static string? BestOf(List<(Candidate C, double Score)> scored, Track track, string title)
+    {
+        // A result without the song's title is another song (often a hit by the same artist), and one by
+        // none of its artists is a different song with the same name: playing nothing beats playing those.
+        var right = scored.Where(x => title.Length > 0 ? IsSameSong(x.C, track, title) : ArtistMatches(x.C, track)).ToList();
+        return right.Count == 0 ? null : right.OrderByDescending(x => x.Score).First().C.VideoId;
+    }
+
+    private string Remember(Track track, string videoId)
+    {
+        _matchCache[track.Key] = videoId;
+        lock (_matchSaveLock)
+        {
+            try { Storage.Save(MatchCacheFile, new Dictionary<string, string>(_matchCache)); } catch { /* cache only */ }
+        }
+        return videoId;
+    }
+
+    /// <summary>Another video was picked for a song: what was found before is forgotten.</summary>
+    public void Forget(Track track)
+    {
+        _matchCache.TryRemove(track.Key, out _);
+        _matches.TryRemove(track.Key, out _);
+    }
+
+    /// <summary>
+    /// Looks a song up and says whether the find is doubtful, with the others it could be (the likeliest first).
+    /// </summary>
+    /// <param name="all">Search again even if it was found before, and wherever there's something.</param>
+    public async Task<(SongMatch? Pick, string? Doubt, List<SongMatch> Choices)> ReviewAsync(Track track, CancellationToken ct, bool all = false)
+    {
+        var title = CleanTitle(track.Title);
+        var byHand = PickedVideo?.Invoke(track);
+        if (byHand != null && !all) return (null, null, []); // settled already
+        var scored = await CandidatesAsync(track, title, ct, all);
+        var best = byHand ?? (_matchCache.TryGetValue(track.Key, out var known) ? known : null) ?? BestOf(scored, track, title);
+        if (best != null && byHand == null && !_matchCache.ContainsKey(track.Key)) Remember(track, best);
+        // The one that plays, then those with the right name, then the rest.
+        var choices = scored.OrderByDescending(x => x.C.VideoId == best).ThenByDescending(x => TitleMatches(x.C, title)).ThenByDescending(x => x.Score).Select(x => new SongMatch(x.C.VideoId, x.C.Title, x.C.Artists, x.C.Duration, x.C.IsExplicit, x.C.FromMusic, x.C.ImageUrl)).ToList();
+        var pick = choices.Find(c => c.VideoId == best);
+        return (pick, best == null ? L.T("Not found. These come closest") : pick == null ? null : DoubtAbout(pick, track), choices);
+    }
+
+    private static string? DoubtAbout(SongMatch pick, Track track)
+    {
+        var said = pick.Title.ToLowerInvariant();
+        var original = track.Title.ToLowerInvariant();
+        if (Unwanted.FirstOrDefault(w => System.Text.RegularExpressions.Regex.IsMatch(said, $@"\b{System.Text.RegularExpressions.Regex.Escape(w)}\b") && !original.Contains(w)) is { } word) return L.F($"It says “{word}”");
+        if (pick.Duration is { } d && track.Duration > TimeSpan.Zero && (d - track.Duration).Duration() is var apart && apart > TimeSpan.FromSeconds(6))
+            return d > track.Duration ? L.F($"{apart.TotalSeconds:0} seconds longer than it should be") : L.F($"{apart.TotalSeconds:0} seconds shorter than it should be");
+        if (track.IsExplicit == true && pick is { FromMusic: true, IsExplicit: false }) return L.T("It's the clean version");
+        return pick.FromMusic ? null : L.T("Only a video was found, not the song itself");
+    }
+
+    /// <summary>What a search finds for a song, each with how well it fits.</summary>
+    private async Task<List<(Candidate C, double Score)>> CandidatesAsync(Track track, string title, CancellationToken ct, bool all = false)
+    {
         // Search with each credited artist, then all of them together: the first one can be something a
         // search engine can't use (e.g. "¥$"), and then the right song isn't in its results at all. Stop as
         // soon as a result matches both title and artist.
@@ -361,7 +439,7 @@ public sealed partial class YouTubeService
             if (scored.Any(x => IsSameSong(x.C, track, title))) break;
         }
         // Unreleased and leaked songs often aren't on YouTube Music; regular YouTube may have an upload.
-        if (!scored.Any(x => IsSameSong(x.C, track, title)))
+        if (all || !scored.Any(x => IsSameSong(x.C, track, title)))
         {
             List<Candidate> found;
             try { found = await SearchVideosAsync($"{track.PrimaryArtist} - {title}", ct); }
@@ -370,19 +448,7 @@ public sealed partial class YouTubeService
             foreach (var (c, i) in found.Select((c, i) => (c, i)))
                 if (seen.Add(c.VideoId)) scored.Add((c, Score(c, i, track, title)));
         }
-        // A result without the song's title is another song (often a hit by the same artist), and one by
-        // none of its artists is a different song with the same name: playing nothing beats playing those.
-        scored.RemoveAll(x => title.Length > 0 ? !IsSameSong(x.C, track, title) : !ArtistMatches(x.C, track));
-        if (scored.Count == 0) throw new InvalidOperationException($"couldn't find \"{track.Artist} - {title}\" on YouTube");
-
-        var best = scored.OrderByDescending(x => x.Score).First().C.VideoId;
-
-        _matchCache[track.Key] = best;
-        lock (_matchSaveLock)
-        {
-            try { Storage.Save(MatchCacheFile, new Dictionary<string, string>(_matchCache)); } catch { /* cache only */ }
-        }
-        return best;
+        return scored;
     }
 
     /// <summary>Does any of the track's credited artists appear in the result's artists (or title)?</summary>
@@ -447,7 +513,7 @@ public sealed partial class YouTubeService
         var results = new List<Candidate>();
         foreach (var song in await MusicSongsAsync(query, ct))
         {
-            results.Add(new Candidate(song.VideoId, song.Title, song.Artists, song.Duration, song.IsExplicit, true));
+            results.Add(new Candidate(song.VideoId, song.Title, song.Artists, song.Duration, song.IsExplicit, true, song.ImageUrl));
             if (results.Count >= 10) break;
         }
         return results;
@@ -509,7 +575,7 @@ public sealed partial class YouTubeService
         await foreach (var v in _yt.Search.GetVideosAsync(query, ct))
         {
             // Regular YouTube can't tell explicit from clean, so lean on the title.
-            results.Add(new Candidate(v.Id.Value, v.Title, v.Author.ChannelTitle, v.Duration, null, false));
+            results.Add(new Candidate(v.Id.Value, v.Title, v.Author.ChannelTitle, v.Duration, null, false, v.Thumbnails.OrderBy(t => t.Resolution.Area).FirstOrDefault(t => t.Resolution.Width >= 120)?.Url));
             if (results.Count >= 10) break;
         }
         return results;
@@ -639,6 +705,9 @@ public sealed partial class YouTubeService
             lock (CacheLock)
             {
                 var keep = new[] { _current?.YouTubeId, _next?.YouTubeId, except };
+                // Songs you downloaded since have their own copy (OfflineMusic).
+                foreach (var f in new DirectoryInfo(CacheDir).GetFiles().Where(f => Offline.FindVideo(Path.GetFileNameWithoutExtension(f.Name)) != null))
+                    try { f.Delete(); } catch { /* playing */ }
                 var files = new DirectoryInfo(CacheDir).GetFiles()
                     .Where(f => f.Extension is not (".part" or ".tmp"))
                     .ToList();

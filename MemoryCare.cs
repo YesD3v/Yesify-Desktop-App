@@ -14,10 +14,10 @@ namespace Yesify;
 /// Keeps the open window's memory down without ever being seen or felt:
 /// <list type="bullet">
 /// <item><b>On screen</b>: once nothing has been touched for a while, what the last pages and songs left behind
-/// is collected in the background (music and animations carry on) and memory Yesify isn't using goes back to
-/// Windows. Once per quiet spell.</item>
+/// is collected in the background (music and animations carry on) and, with no music playing, memory Yesify
+/// isn't using goes back to Windows. Once per quiet spell.</item>
 /// <item><b>Out of sight</b> (minimized, or another window such as a game covers it): everything that can be
-/// given back is, like when only the tray icon is left.</item>
+/// given back is, like when only the tray icon is left (but not while music plays: it would stutter).</item>
 /// </list>
 /// With no window at all App looks after it (App.Maintain); the sleep screen does its own (MainWindow.Idle.cs).
 /// </summary>
@@ -85,6 +85,7 @@ internal sealed class MemoryCare
     {
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
         await Task.Delay(2000); // for it to be done
+        if (App.AudioPlaying()) return; // the music needs its memory where it is
         var done = new TaskCompletionSource();
         new Thread(() =>
         {

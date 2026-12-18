@@ -17,6 +17,9 @@ public sealed partial class MainViewModel
     public string ViewMetaTracks { get; private set; } = "";
     public string ViewMetaDuration { get; private set; } = "";
 
+    /// <summary>Under the name in the slim bar: how many songs, or an artist's audience.</summary>
+    public string ViewSlimLine => ViewIsArtist ? ViewSubtitleLine : ViewMetaTracks;
+
     private static readonly Regex YearPart = new(@"^(19|20)\d\d$");
     private static readonly Regex CountPart = new(@"^([\d,]+) (songs?|tracks?)$", RegexOptions.IgnoreCase);
     private static readonly Regex DurationPart = new(@"^(?:(\d+)\s*hours?)?[,\s]*(?:(\d+)\s*minutes?)?$|^(\d+)\+? minutes?$", RegexOptions.IgnoreCase);
@@ -50,14 +53,17 @@ public sealed partial class MainViewModel
         var sum = TimeSpan.FromTicks(Tracks.Sum(t => t.Duration.Ticks));
         var total = sum > TimeSpan.Zero && Tracks.Count >= count ? sum : said;
 
-        ViewSubtitleLine = string.Join(" · ", keep);
+        ViewSubtitleLine = L.Facts(string.Join(" · ", keep));
         ViewMetaYear = year;
-        ViewMetaTracks = tracks == 0 ? "" : tracks == 1 ? "1 track" : $"{tracks:N0} tracks";
+        // (For an artist neither means anything: it's just the songs that have been loaded.)
+        if (ViewIsArtist) (tracks, total) = (0, TimeSpan.Zero);
+        ViewMetaTracks = tracks == 0 ? "" : tracks == 1 ? L.T("1 track") : L.F($"{tracks:N0} tracks");
         ViewMetaDuration = total.TotalMinutes < 1 ? ""
-            : total.TotalHours >= 1 ? $"{(int)total.TotalHours}h {total.Minutes}m" : $"{total.Minutes}m";
+            : total.TotalHours >= 1 ? L.F($"{(int)total.TotalHours}h {total.Minutes}m") : L.F($"{total.Minutes}m");
         OnPropertyChanged(nameof(ViewSubtitleLine));
         OnPropertyChanged(nameof(ViewMetaYear));
         OnPropertyChanged(nameof(ViewMetaTracks));
+        OnPropertyChanged(nameof(ViewSlimLine));
         OnPropertyChanged(nameof(ViewMetaDuration));
     }
 }

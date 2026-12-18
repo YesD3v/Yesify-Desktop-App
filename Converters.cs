@@ -37,6 +37,13 @@ public sealed class NullToVisibilityConverter : IValueConverter
     public object ConvertBack(object? value, Type t, object? p, CultureInfo c) => throw new NotSupportedException();
 }
 
+/// <summary>Whether there's any text.</summary>
+public sealed class HasTextConverter : IValueConverter
+{
+    public object Convert(object? value, Type t, object? p, CultureInfo c) => value is string { Length: > 0 };
+    public object ConvertBack(object? value, Type t, object? p, CultureInfo c) => throw new NotSupportedException();
+}
+
 public sealed class PlayGlyphConverter : IValueConverter
 {
     public object Convert(object? value, Type t, object? p, CultureInfo c) => value is true ? "" : "";
@@ -55,7 +62,8 @@ public sealed class ActiveBrushConverter : IValueConverter
     public object Convert(object? value, Type t, object? p, CultureInfo c)
     {
         var on = value is true || value is RepeatMode m && m != RepeatMode.Off;
-        return Application.Current.Resources[on ? "AccentBrush" : "InactiveIconBrush"];
+        var from = p is "dark" ? Theme.Dark : Application.Current.Resources;
+        return from[on ? "AccentBrush" : "InactiveIconBrush"];
     }
 
     public object ConvertBack(object? value, Type t, object? p, CultureInfo c) => throw new NotSupportedException();
@@ -82,7 +90,7 @@ public sealed class SliderFillConverter : IMultiValueConverter
 
 public sealed class PercentConverter : IValueConverter
 {
-    public object Convert(object? value, Type t, object? p, CultureInfo c) => value is double d ? $"Volume {Math.Round(d * 100)}%" : "";
+    public object Convert(object? value, Type t, object? p, CultureInfo c) => value is double d ? L.F($"Volume {Math.Round(d * 100)}%") : "";
     public object ConvertBack(object? value, Type t, object? p, CultureInfo c) => throw new NotSupportedException();
 }
 
@@ -116,14 +124,14 @@ public sealed class RowStyleSelector : StyleSelector
     public Style? Plain { get; set; }
 
     public override Style? SelectStyle(object item, DependencyObject container) =>
-        item is HeaderMarker or SearchMoreMarker or TopSectionsMarker or SectionsMarker ? Plain : Default;
+        item is HeaderMarker or TopSectionsMarker or SectionsMarker ? Plain : Default;
 }
 
 /// <summary>True when both bound values are the same object.</summary>
 public sealed class SameObjectConverter : IMultiValueConverter
 {
     public object Convert(object?[] values, Type t, object? p, CultureInfo c) =>
-        values.Length == 2 && values[0] != null && ReferenceEquals(values[0], values[1]);
+        values.Length == 2 && values[0] != null && (values[0] is string text ? text.Length > 0 && text.Equals(values[1]) : ReferenceEquals(values[0], values[1]));
 
     public object[] ConvertBack(object? value, Type[] t, object? p, CultureInfo c) => throw new NotSupportedException();
 }
@@ -150,27 +158,6 @@ public sealed class EqualsToVisibilityConverter : IValueConverter
 {
     public object Convert(object? value, Type t, object? p, CultureInfo c) =>
         string.Equals(value?.ToString(), p?.ToString(), StringComparison.Ordinal) ? Visibility.Visible : Visibility.Collapsed;
-
-    public object ConvertBack(object? value, Type t, object? p, CultureInfo c) => throw new NotSupportedException();
-}
-
-/// <summary>"#top,#bottom" → a diagonal gradient swatch (Settings → Background presets).</summary>
-public sealed class PresetBrushConverter : IValueConverter
-{
-    public object Convert(object? value, Type t, object? p, CultureInfo c)
-    {
-        try
-        {
-            if (value is string s && s.Split(',') is [var a, var b])
-            {
-                var brush = new LinearGradientBrush((Color)ColorConverter.ConvertFromString(a), (Color)ColorConverter.ConvertFromString(b), 45);
-                brush.Freeze();
-                return brush;
-            }
-        }
-        catch { /* not a color */ }
-        return Brushes.Transparent;
-    }
 
     public object ConvertBack(object? value, Type t, object? p, CultureInfo c) => throw new NotSupportedException();
 }

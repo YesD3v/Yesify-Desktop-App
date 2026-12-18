@@ -25,7 +25,7 @@ public sealed partial class SpotifyEmbedService
 {
     public const int PlaylistCap = 100;
 
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private readonly HttpClient _http = Net.Client(20);
 
     // v2 added the explicit flag.
     private const string TrackCacheFile = "spotify-tracks-v2.json";

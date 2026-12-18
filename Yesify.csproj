@@ -8,6 +8,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <ApplicationIcon>yesify.ico</ApplicationIcon>
+    <!-- What Windows calls it (volume mixer, Task Manager). -->
+    <AssemblyTitle>Yesify</AssemblyTitle>
+    <!-- The day it's made. A second release that day gets its number: -p:Version=2026.12.17.2 -->
+    <Version Condition="'$(Version)' == ''">$([System.DateTime]::Now.ToString('yyyy.M.d'))</Version>
     <Product>Yesify</Product>
     <Company>YesD3v</Company>
     <Copyright>Copyright (C) 2026 YesD3v. GNU GPL version 3, no warranty.</Copyright>
@@ -44,6 +48,11 @@
     <EmbeddedResource Include="THIRD-PARTY-NOTICES.txt" LogicalName="THIRD-PARTY-NOTICES" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- What Yesify says in other languages (see L.cs). -->
+    <EmbeddedResource Include="Languages\*.json" LogicalName="Languages.%(Filename).json" />
+  </ItemGroup>
+
   <!-- For the updater (Services/Updater.cs): the git commit a build comes from, and for builds from source
        (not the published single-file exe) the folder to pull and rebuild in. -->
   <Target Name="YesifyBuildInfo" BeforeTargets="GetAssemblyAttributes">
@@ -73,7 +82,9 @@
 
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.2.1" />
-    <PackageReference Include="YoutubeExplode" Version="6.6.2" />
+    <PackageReference Include="YoutubeExplode" Version="6.6.4" />
+    <!-- Titles, artists and covers of your own music files. -->
+    <PackageReference Include="TagLibSharp" Version="2.3.0" />
   </ItemGroup>
 
 </Project>

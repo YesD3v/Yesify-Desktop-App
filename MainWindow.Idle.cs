@@ -13,7 +13,7 @@ namespace Yesify;
 /// <summary>
 /// Idle screen: after a while with nothing touched in this window (Settings, Screen saver; never in cinema),
 /// the app's panels are taken out of the window altogether and its memory given back to Windows (re-trimmed
-/// every 30 s), the backdrop stops moving and the UI refresh stops; what's left is the time, or the playing
+/// every 30 s; with music playing, collected and handed back after each song instead, see App.ReleaseAsleep), the backdrop stops moving and the UI refresh stops; what's left is the time, or the playing
 /// song, or the dots (Settings, Sleep screen), in the look's colors. The window itself stays exactly as it is.
 /// <para>Asleep, Yesify does next to nothing: the clock is looked at twice a minute, covers are let go of, a new
 /// song is swapped in without a fade, and the dots (if picked) only move while music plays. Any input wakes it: a short "waking up" shows while the app is laid out again, then everything fades back in.</para>
@@ -28,7 +28,8 @@ public partial class MainWindow
     private bool _waking;
     private Panel? _rootHost;
     private int _rootIndex;
-    private DateTime _lastIdleTrim;
+    private DateTime _lastIdleTrim, _lastIdleRelease;
+    private string? _releasedFor; // the song playing at the last release, asleep
 
     private void InitIdle()
     {
@@ -78,13 +79,17 @@ public partial class MainWindow
             {
                 // Song changes and downloads touch new memory; the idle screen itself needs very little.
                 _lastIdleTrim = DateTime.UtcNow;
-                App.TrimWorkingSet();
+                App.TrimWorkingSet(); // (not while music plays)
             }
+            // With music, what the last song left behind is let go of once it has changed, and every few minutes.
+            if (_rootHost != null && App.AudioPlaying() &&
+                (Vm.CurrentTrack?.Key != _releasedFor || DateTime.UtcNow - _lastIdleRelease > TimeSpan.FromMinutes(4)))
+                ReleaseAsleep();
             return;
         }
         var seconds = Vm.IdleSeconds;
-        // Never doze off over the update screen (offered or installing): it would hide it mid-download.
-        if (seconds <= 0 || Vm.IsCinema || Vm.IsUpdateScreenOpen || Vm.IsUpdating || !IsLoaded) { _lastInput = DateTime.UtcNow; return; }
+        // Never doze off over the update screen.
+        if (seconds <= 0 || Vm.IsCinema || Vm.IsUpdateScreenOpen || !IsLoaded) { _lastInput = DateTime.UtcNow; return; }
         if (DateTime.UtcNow - _lastInput >= TimeSpan.FromSeconds(seconds)) EnterIdle();
     }
 
@@ -105,7 +110,7 @@ public partial class MainWindow
         IdleClock.Text = mark.Length > 0 ? time.Replace(mark, "").Trim() : time;
         IdleHalf.Text = mark;
         IdleTime.Text = time;
-        IdleDate.Text = now.ToString("dddd, MMMM d");
+        IdleDate.Text = L.F($"{now:dddd, MMMM d}");
     }
 
     /// <summary>For the test harness: go idle now.</summary>
@@ -117,6 +122,10 @@ public partial class MainWindow
         _idle = true;
         _waking = false;
         _idleSince = DateTime.UtcNow;
+        Vm.CloseSettingsCommand.Execute(null);
+        Vm.CloseSearchCommand.Execute(null);
+        Vm.IsAsleep = true;
+        ApplyBackdropSettings();
         var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
 
         UpdateIdleClock();
@@ -150,14 +159,22 @@ public partial class MainWindow
             UpdateBackdropMotion();
             _lyrics.Refresh();
             _cinemaLyrics.Refresh();
-            // Give the memory back now, and again once finalizers have let go of images and handles.
-            Dispatcher.BeginInvoke(App.TrimMemory, DispatcherPriority.ApplicationIdle);
+            // Give the memory back now, and again once finalizers have let go of images and handles (with music
+            // playing too, the safe way: see App.ReleaseAsleep).
+            Dispatcher.BeginInvoke(ReleaseAsleep, DispatcherPriority.ApplicationIdle);
             _lastIdleTrim = DateTime.UtcNow;
             var again = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
-            again.Tick += (_, _) => { again.Stop(); if (_idle && !_waking) App.TrimMemory(); };
+            again.Tick += (_, _) => { again.Stop(); if (_idle && !_waking) ReleaseAsleep(); };
             again.Start();
         };
         Root.BeginAnimation(OpacityProperty, hide);
+    }
+
+    private void ReleaseAsleep()
+    {
+        _lastIdleRelease = DateTime.UtcNow;
+        _releasedFor = Vm.CurrentTrack?.Key;
+        App.ReleaseAsleep();
     }
 
     /// <summary>For the test harness: wake now.</summary>
@@ -168,7 +185,7 @@ public partial class MainWindow
         if (!_idle || _waking) return;
         _waking = true;
         var started = DateTime.UtcNow;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var ease = Motion.Ease;
 
         // "Waking up…" while the app is put back and laid out behind the overlay.
         var sleepOut = new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease };
@@ -211,8 +228,9 @@ public partial class MainWindow
         Root.IsHitTestVisible = !Vm.IsCinema;
         _idle = false;
         _waking = false;
+        Vm.IsAsleep = false;
         _lastInput = DateTime.UtcNow;
-        UpdateBackdropMotion();
+        ApplyBackdropSettings();
         IdleScreen.BeginAnimation(OpacityProperty, overlayOut);
     }
 }

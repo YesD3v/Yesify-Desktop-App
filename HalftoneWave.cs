@@ -269,6 +269,9 @@ public sealed class HalftoneWave : FrameworkElement
     private void Upload()
     {
         if (_layer == null || _dots == null) return;
+        // On paper the dots are ink: the dark parts of the cover are the big ones, and the beat doesn't turn them white.
+        var paper = Theme.IsLightAt(this);
+        var negative = paper && _grey != null;
         for (var i = 0; i < _away.Length; i++)
         {
             var r = _away[i];
@@ -283,11 +286,11 @@ public sealed class HalftoneWave : FrameworkElement
                     inside = inside * inside * (3 - 2 * inside);
                     // Each ring of dots feels the beat a little after the one inside it (a quarter second to the rim).
                     hit = _history[(_head + (int)(r * 0.26 * HistoryRate)) % _history.Length];
-                    size = inside * (0.28 + 0.50 * _light[i] + 0.52 * hit);
+                    size = inside * (0.28 + 0.50 * (negative ? 1 - _light[i] : _light[i]) + 0.52 * hit);
                 }
             }
             var k = i * 4;
-            _pixels[k] = (byte)(Math.Clamp(hit - 0.35, 0, 0.6) * 0.5 * 255);
+            _pixels[k] = paper ? (byte)0 : (byte)(Math.Clamp(hit - 0.35, 0, 0.6) * 0.5 * 255);
             _pixels[k + 1] = (byte)((0.5 + 0.5 * inside) * 255);
             _pixels[k + 2] = (byte)(Math.Min(1, size) * 255);
             _pixels[k + 3] = 255;

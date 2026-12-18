@@ -14,7 +14,12 @@ public sealed class AudioPlayer : IDisposable
     private PreciseSeekReader? _reader;
     private VolumeSampleProvider? _volumeProvider;
     private SpectrumTap? _tap;
+    private SpeedPitchProvider? _stretch;
+    private LevelProvider? _level;
+    private LimiterProvider? _limiter;
     private float _volume = 0.8f;
+    private double? _lufs;
+    private string? _device;
 
     /// <summary>Raised on the UI thread when a track plays to the end.</summary>
     public event EventHandler? TrackEnded;
@@ -35,6 +40,7 @@ public sealed class AudioPlayer : IDisposable
     private static readonly TimeSpan DeviceDelay = TimeSpan.FromMilliseconds(30);
     private readonly System.Diagnostics.Stopwatch _clock = new();
     private TimeSpan _clockBase;
+    private double _clockSpeed = 1;
     private OutputCounter? _counter;
 
     /// <summary>Stream position of the sound coming out of the speakers right now.</summary>
@@ -48,7 +54,7 @@ public sealed class AudioPlayer : IDisposable
             try { playedFrames = _output.GetPosition() / _output.OutputWaveFormat.BlockAlign; }
             catch { return Position; } // output not started yet
             var inFlight = Math.Max(0, handedFrames - playedFrames) / (double)_counter.WaveFormat.SampleRate;
-            var audible = streamTimeAfter - TimeSpan.FromSeconds(inFlight) - DeviceDelay;
+            var audible = streamTimeAfter - (TimeSpan.FromSeconds(inFlight) + DeviceDelay) * AudioEffects.Speed;
             return audible < TimeSpan.Zero ? TimeSpan.Zero : audible;
         }
     }
@@ -72,7 +78,15 @@ public sealed class AudioPlayer : IDisposable
                 _clock.Restart();
             }
 
-            var predicted = _clockBase + _clock.Elapsed;
+            // At another speed the song moves on faster or slower than the clock.
+            var speed = AudioEffects.Speed;
+            if (speed != _clockSpeed)
+            {
+                _clockSpeed = speed;
+                _clockBase = raw;
+                _clock.Restart();
+            }
+            var predicted = _clockBase + _clock.Elapsed * speed;
             var drift = (raw - predicted).TotalMilliseconds;
             if (Math.Abs(drift) > 400)
             {
@@ -101,6 +115,7 @@ public sealed class AudioPlayer : IDisposable
 
         public int Read(float[] buffer, int offset, int count)
         {
+            AudioGuard.OnAudioThread();
             var n = source.Read(buffer, offset, count);
             lock (_gate)
             {
@@ -152,7 +167,9 @@ public sealed class AudioPlayer : IDisposable
             using var busy = Log.Busy("song open");
             try
             {
-                return new PreciseSeekReader(token => new StreamMediaFoundationReader(song.OpenRead(token)), closing);
+                var reader = new PreciseSeekReader(token => new StreamMediaFoundationReader(song.OpenRead(token)), closing);
+                song.Playing = true;
+                return reader;
             }
             finally
             {
@@ -162,25 +179,93 @@ public sealed class AudioPlayer : IDisposable
     }
 
     /// <summary>Plays a file opened with <see cref="OpenAsync"/>; the player owns it from here.</summary>
-    public void Play(PreciseSeekReader opened)
+    /// <param name="lufs">How loud the song is, if that's known (see <see cref="Loudness"/>).</param>
+    public void Play(PreciseSeekReader opened, double? lufs = null)
     {
         Stop();
         _reader = opened;
+        _lufs = lufs;
         StartOutput();
+    }
+
+    /// <summary>The playing song's loudness, once it has been measured.</summary>
+    public double? Lufs
+    {
+        get => _lufs;
+        set
+        {
+            _lufs = value;
+            if (_level != null) _level.Lufs = value;
+        }
+    }
+
+    /// <summary>Which speakers or headphones to play on (<see cref="AudioOutput.Id"/>); null follows Windows.</summary>
+    public string? Device
+    {
+        get => _device;
+        set
+        {
+            if (_device == value) return;
+            _device = value;
+            MoveOutput();
+        }
+    }
+
+    /// <summary>Carries the music over to where it should play now.</summary>
+    public void MoveOutput()
+    {
+        if (_reader == null || _output == null) return;
+        if (IsPlaying) TryReopen();
+        else DropOutput(); // paused: opened in its new place when the music goes on
+    }
+
+    /// <summary>Asked when the speakers disappear in the middle of a song: true waits paused instead of going on elsewhere.</summary>
+    public Func<bool>? WaitWhenLost { get; set; }
+
+    /// <summary>The speakers disappeared, and the song waits (raised on the UI thread).</summary>
+    public event Action? WaitingForOutput;
+
+    /// <summary>What's being done to the sound, for the curious (Stats).</summary>
+    public (int Rate, int Channels, double LevelDb, double LimitDb, double AheadMs)? Inside
+    {
+        get
+        {
+            if (_reader is not { } reader || _level is not { } level || _limiter is not { } limiter) return null;
+            return (reader.WaveFormat.SampleRate, reader.WaveFormat.Channels, level.Change, limiter.TakeReduction(), Math.Max(0, (Position - AudiblePosition).TotalMilliseconds));
+        }
     }
 
     /// <summary>Opens the audio device and starts playing <see cref="_reader"/> from where it stands.</summary>
     private void StartOutput()
     {
         var reader = _reader!;
-        _tap = new SpectrumTap(new EqualizerProvider(reader.ToSampleProvider())); // Settings → Sound
+        var song = reader.ToSampleProvider();
+        if (song.WaveFormat.Channels == 1) song = new MonoToStereoSampleProvider(song); // so 8D and rooms have two sides
+        // Settings, Playback: speed and pitch, the same loudness, the equalizer, a room, then 8D; and nothing over the top.
+        var stretch = _stretch = new SpeedPitchProvider(song);
+        _level = new LevelProvider(stretch) { Lufs = _lufs };
+        _limiter = new LimiterProvider(new OrbitProvider(new ReverbProvider(new EqualizerProvider(_level))));
+        _tap = new SpectrumTap(_limiter);
         _volumeProvider = new VolumeSampleProvider(_tap) { Volume = Curve(_volume) };
-        _counter = new OutputCounter(_volumeProvider, () => reader.CurrentTime);
+        _counter = new OutputCounter(_volumeProvider, () => reader.CurrentTime - stretch.Held);
         // Created on the UI thread, so PlaybackStopped is marshalled back to it.
-        _output = new WaveOutEvent { DesiredLatency = (int)OutputLatency.TotalMilliseconds };
-        _output.PlaybackStopped += OnPlaybackStopped;
-        _output.Init(_counter);
-        _output.Play();
+        // Four short blocks rather than two long ones: three are always waiting, so a late one isn't heard.
+        var number = AudioOutputs.NumberOf(_device);
+        try { Open(number); }
+        catch (MmException) when (number >= 0)
+        {
+            Close(_output!); // the one that was picked won't open: Windows' own choice, then
+            Open(-1);
+        }
+
+        void Open(int device)
+        {
+            _output = new WaveOutEvent { DeviceNumber = device, DesiredLatency = (int)OutputLatency.TotalMilliseconds, NumberOfBuffers = 4 };
+            AudioGuard.Set(true);
+            _output.Init(_counter);
+            _output.PlaybackStopped += OnPlaybackStopped;
+            _output.Play();
+        }
     }
 
     private void OnPlaybackStopped(object? sender, StoppedEventArgs e)
@@ -191,7 +276,13 @@ public sealed class AudioPlayer : IDisposable
         {
             // The audio device went away mid-song (unplugged, asleep...): the song is fine, so carry on with
             // whichever device Windows uses now. Without one (or if it keeps failing), wait paused.
-            if (Environment.TickCount64 - _reopenedAt > 2000) TryReopen();
+            // (Headphones that were pulled out: it waits too, rather than go on through the speakers.)
+            if (WaitWhenLost?.Invoke() == true)
+            {
+                DropOutput();
+                WaitingForOutput?.Invoke();
+            }
+            else if (Environment.TickCount64 - _reopenedAt > 2000) TryReopen();
             else DropOutput();
         }
         else if (e.Exception != null) PlaybackFailed?.Invoke(this, e.Exception);
@@ -202,6 +293,7 @@ public sealed class AudioPlayer : IDisposable
     {
         try { _output?.Pause(); }
         catch (MmException) { DropOutput(); } // the device is gone: nothing is playing anyway
+        AudioGuard.Set(false);
     }
 
     /// <summary>
@@ -218,6 +310,7 @@ public sealed class AudioPlayer : IDisposable
             try
             {
                 _output.Play();
+                AudioGuard.Set(true);
                 return true;
             }
             catch (MmException) { /* reopened below */ }
@@ -230,11 +323,13 @@ public sealed class AudioPlayer : IDisposable
     /// <summary>Replaces the output with a fresh one, continuing the same song at the same spot.</summary>
     private bool TryReopen()
     {
+        // What the old device had queued was never heard: go on from what was. (A device that's gone can't say
+        // how far it got: about its latency, then.)
+        var heard = AudiblePosition;
+        if (_reader is { } r && r.CurrentTime - heard < TimeSpan.FromMilliseconds(20)) heard = r.CurrentTime - OutputLatency;
         DropOutput();
         _reopenedAt = Environment.TickCount64;
-        // What the old device had queued (about its latency) was never heard: step back over it.
-        if (_reader is { IsSeeking: false } reader)
-            reader.CurrentTime = TimeSpan.FromSeconds(Math.Max(0, (reader.CurrentTime - OutputLatency).TotalSeconds));
+        if (_reader is { IsSeeking: false } reader) reader.CurrentTime = heard > TimeSpan.Zero ? heard : TimeSpan.Zero;
         try
         {
             StartOutput();
@@ -255,12 +350,16 @@ public sealed class AudioPlayer : IDisposable
         _volumeProvider = null;
         _counter = null;
         _tap = null;
+        _stretch = null;
+        _level = null;
+        _limiter = null;
+        AudioGuard.Set(false);
         if (output == null) return;
         output.PlaybackStopped -= OnPlaybackStopped;
         Task.Run(() => Close(output));
     }
 
-    private static readonly TimeSpan OutputLatency = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan OutputLatency = TimeSpan.FromMilliseconds(240);
 
     /// <summary>Stops and releases an output, whose device may already be gone.</summary>
     private static void Close(WaveOutEvent output)
@@ -275,6 +374,7 @@ public sealed class AudioPlayer : IDisposable
         if (position < TimeSpan.Zero) position = TimeSpan.Zero;
         if (position > _reader.TotalTime) position = _reader.TotalTime;
         _reader.CurrentTime = position;
+        _stretch?.Reset();
     }
 
     public void Stop()
@@ -286,6 +386,9 @@ public sealed class AudioPlayer : IDisposable
         _volumeProvider = null;
         _counter = null;
         _tap = null;
+        _stretch = null;
+        _level = null;
+        _limiter = null;
         if (output != null) output.PlaybackStopped -= OnPlaybackStopped;
         if (output == null && reader == null) return;
         // A song still downloading: a decoder waiting for its next bytes lets go now, so the device can stop.
@@ -320,7 +423,7 @@ public sealed class AudioPlayer : IDisposable
     /// </summary>
     private sealed class SpectrumTap(ISampleProvider source) : ISampleProvider
     {
-        private const int Ring = 1 << 15; // frames; well over the output's 200 ms of buffers
+        private const int Ring = 1 << 15; // frames; well over the output's 240 ms of buffers
         private const int Fft = 2048, FftBits = 11;
         private readonly float[] _ring = new float[Ring];
         private long _written; // frames written since the song started

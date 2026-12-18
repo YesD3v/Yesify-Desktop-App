@@ -147,7 +147,7 @@ public static class Spin
             var end = angle > 270 ? 720 : 360;
             var stop = new DoubleAnimation(angle, end, TimeSpan.FromSeconds(0.25 + 0.6 * (end - angle) / 360))
             {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                EasingFunction = Motion.Ease,
                 FillBehavior = FillBehavior.Stop,
             };
             stop.Completed += (_, _) => { if (!GetIsSpinning(el)) rotate.Angle = 0; };
@@ -180,7 +180,7 @@ public sealed class GlassBlock : Border
         SnapsToDevicePixels = true;
 
         // The shine: a soft wide glow with a brighter core, slanted like light across glass.
-        var shine = new LinearGradientBrush
+        var shine = _shine = new LinearGradientBrush
         {
             StartPoint = new Point(0, 0.2),
             EndPoint = new Point(1, 0.8),
@@ -215,9 +215,17 @@ public sealed class GlassBlock : Border
     /// <summary>A pane of glass, or in the Halftone look a flat block.</summary>
     private void Dress()
     {
-        Background = Theme.IsHalftone ? FlatFill : GlassFill;
-        BorderBrush = Theme.IsHalftone ? null : GlassEdge;
+        var light = Theme.IsLightAt(this);
+        Background = light ? PaperFill : Theme.IsHalftone ? FlatFill : GlassFill;
+        BorderBrush = light || Theme.IsHalftone ? null : GlassEdge;
+        // The shine is white on either, and has to be stronger to be seen on light.
+        byte[] strength = light ? [0, 0x38, 0xB0, 0x38, 0] : [0, 0x0E, 0x30, 0x0E, 0];
+        if (_shine == null) return; // (being made)
+        for (var i = 0; i < strength.Length; i++) _shine.GradientStops[i].Color = Color.FromArgb(strength[i], 0xFF, 0xFF, 0xFF);
     }
+
+    private readonly LinearGradientBrush? _shine;
+    private static readonly Brush PaperFill = Still(new SolidColorBrush(Color.FromArgb(0x12, 0, 0, 0)));
 
     private void Animate()
     {

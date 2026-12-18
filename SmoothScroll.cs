@@ -40,8 +40,14 @@ public static class SmoothScroll
 
     private static void OnWheel(object sender, MouseWheelEventArgs e)
     {
+        // With Shift it's the row under the pointer that moves, sideways.
+        if (Keyboard.Modifiers == ModifierKeys.Shift && SideRow.Around(e.OriginalSource as DependencyObject) is { } row)
+        {
+            row.Turn(-e.Delta * 0.9);
+            e.Handled = true;
+            return;
+        }
         if (sender is not DependencyObject host || Viewer(host) is not { } sv || sv.ScrollableHeight <= 0) return;
-        // A scrollable area inside this one (none today) would get the wheel first.
         e.Handled = true;
         var glide = (Glide?)sv.GetValue(StateProperty);
         if (glide == null)
@@ -54,6 +60,14 @@ public static class SmoothScroll
 
     /// <summary>Stops a glide in progress (something else is about to move the view).</summary>
     public static void Halt(ScrollViewer sv) => ((Glide?)sv.GetValue(StateProperty))?.Stop();
+
+    /// <summary>Glides to a place, the way the wheel would.</summary>
+    public static void To(ScrollViewer sv, double offset)
+    {
+        var glide = (Glide?)sv.GetValue(StateProperty);
+        if (glide == null) sv.SetValue(StateProperty, glide = new Glide(sv));
+        glide.To(offset);
+    }
 
     private static ScrollViewer? Viewer(DependencyObject d)
     {
@@ -93,6 +107,16 @@ public static class SmoothScroll
             var down = delta < 0;
             if (_running && (down ? _target < _position : _target > _position)) _target = _position;
             _target = Math.Clamp(_target - delta / 120.0 * NotchPixels * _boost, 0, _sv.ScrollableHeight);
+            Start();
+        }
+
+        public void To(double offset)
+        {
+            // From far away it starts close by: gliding past a thousand rows would build every one of them.
+            var from = _sv.VerticalOffset;
+            if (Math.Abs(from - offset) > 2400) _sv.ScrollToVerticalOffset(from = offset + Math.Sign(from - offset) * 1200);
+            _position = from;
+            _target = offset;
             Start();
         }
 

@@ -175,5 +175,6 @@ public sealed class LibraryService
         IsExplicit = t.IsExplicit,
         ImageUrl = t.ImageUrl,
         YouTubeId = t.SpotifyId == null ? t.YouTubeId : null,
+        LocalPath = t.LocalPath,
     };
 }

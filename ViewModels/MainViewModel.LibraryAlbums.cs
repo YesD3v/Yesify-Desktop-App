@@ -5,6 +5,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Text;
 using System.Text.RegularExpressions;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Yesify.Models;
 
@@ -31,8 +32,13 @@ public sealed class BulkObservableCollection<T> : ObservableCollection<T>
 /// </summary>
 public sealed partial class MainViewModel
 {
-    /// <summary>Songs in your library matching the Library search (shown under the tiles).</summary>
-    public ObservableCollection<Track> LibrarySongs { get; } = [];
+    /// <summary>The songs under Library's tiles: the ones matching its search, or everything that's offline.</summary>
+    public BulkObservableCollection<Track> LibrarySongs { get; } = new();
+
+    /// <summary>What's above them ("Songs", "12 offline songs"); empty for none.</summary>
+    [ObservableProperty] private string _librarySongsTitle = "";
+    /// <summary>It's the offline list, with Play all and Shuffle.</summary>
+    [ObservableProperty] private bool _librarySongsOffline;
 
     private static string NormTitle(string s)
     {
@@ -97,7 +103,7 @@ public sealed partial class MainViewModel
                 // and the artist most of its songs are credited to first.
                 var title = g.Select(t => t.Album).Where(a => a.Length > 0).OrderBy(a => a.Length).FirstOrDefault() ?? rep.Album;
                 var artist = g.GroupBy(t => t.PrimaryArtist).OrderByDescending(a => a.Count()).First().Key;
-                return new LibraryItem(LibraryItemKind.Album, title, $"Album · {artist} · {Count(g)} saved",
+                return new LibraryItem(LibraryItemKind.Album, title, L.F($"Album · {artist} · {Count(g)} saved"),
                     g.Select(t => t.ImageUrl).FirstOrDefault(u => u != null), "album:" + NormAlbum(title) + "|" + NormTitle(artist), AlbumTrack: rep)
                 {
                     AlbumSongs = g.GroupBy(t => NormTitle(t.Title)).Select(s => s.FirstOrDefault(t => t.ImageUrl != null) ?? s.First()).ToList(),
@@ -126,20 +132,31 @@ public sealed partial class MainViewModel
         for (var i = 0; i < tracks.Count; i++) tracks[i].IsDimmed = !saved[i];
     }
 
-    private void RefreshLibrarySongs(string query)
+    private void RefreshLibrarySongs(string query, bool offline)
     {
-        LibrarySongs.Clear();
-        if (query.Length == 0) return;
-        foreach (var t in _library.AllTracks(_liked.Tracks)
-                     .Where(t => t.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
-                                 || t.Artist.Contains(query, StringComparison.OrdinalIgnoreCase)
-                                 || t.Album.Contains(query, StringComparison.OrdinalIgnoreCase))
-                     .Take(60))
+        // Downloads first (the latest on top), then your own files.
+        var songs = offline ? _youtube.Offline.Tracks.Concat(_local.Tracks) : query.Length > 0 ? OwnSongs().Concat(_youtube.Offline.Tracks).Concat(_local.Tracks).DistinctBy(t => t.Key) : [];
+        if (query.Length > 0)
+            songs = songs.Where(t => t.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+                                     || t.Artist.Contains(query, StringComparison.OrdinalIgnoreCase)
+                                     || t.Album.Contains(query, StringComparison.OrdinalIgnoreCase));
+        var list = (offline ? songs : songs.Take(60)).ToList();
+        foreach (var t in list)
         {
             t.IsLiked = _liked.Contains(t);
-            LibrarySongs.Add(t);
+            t.IsDownloaded = IsDownloaded(t);
         }
+        LibrarySongsOffline = offline && list.Count > 0;
+        LibrarySongsTitle = list.Count == 0 ? "" : !offline || query.Length > 0 ? L.T("Songs") : list.Count == 1 ? L.T("1 offline song") : L.F($"{list.Count:N0} offline songs");
+        if (OfflineMode) MarkAway(list);
+        if (!list.SequenceEqual(LibrarySongs)) LibrarySongs.ReplaceAll(list);
     }
+
+    [RelayCommand]
+    private void PlayLibrarySongs() => PlayTracks(LibrarySongs.ToList(), shuffled: false);
+
+    [RelayCommand]
+    private void ShuffleLibrarySongs() => PlayTracks(LibrarySongs.ToList(), shuffled: true);
 
     /// <summary>Plays a song from the Library search, then on through the other songs found.</summary>
     [RelayCommand]

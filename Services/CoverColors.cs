@@ -208,7 +208,8 @@ public static class CoverColors
     /// <summary>
     /// The Halftone look's wash behind a page: the (blurred) cover in one color, fading out down the page.
     /// </summary>
-    internal static BitmapSource Wash(ImageSource? blurred, Color accent)
+    /// <param name="light">On paper: the dark parts of the cover are inked, like a print.</param>
+    internal static BitmapSource Wash(ImageSource? blurred, Color accent, bool light = false)
     {
         const int n = 64;
         var lum = new double[n * n];
@@ -242,7 +243,7 @@ public static class CoverColors
             var down = (double)(i / n) / (n - 1);
             var fade = 1 - Math.Clamp((down - 0.04) / 0.62, 0, 1);
             fade = fade * fade * (3 - 2 * fade);
-            var c = FromHsl(hue, sat, 0.05 + 0.33 * lum[i]);
+            var c = light ? FromHsl(hue, Math.Min(1, sat * 1.7), 0.965 - 0.3 * (picture ? 1 - lum[i] : lum[i])) : FromHsl(hue, sat, 0.05 + 0.33 * lum[i]);
             px[i * 4] = c.B;
             px[i * 4 + 1] = c.G;
             px[i * 4 + 2] = c.R;

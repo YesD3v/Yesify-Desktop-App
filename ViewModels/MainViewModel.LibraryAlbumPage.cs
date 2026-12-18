@@ -39,6 +39,8 @@ public sealed partial class MainViewModel
         CurrentUserPlaylist = null;
         ViewDescription = "";
         _viewIsLiked = false;
+        ViewIsAlbum = true;
+        ViewIsLocal = ViewIsDownloads = false;
         ViewIsLikedHeader = false;
         Tracks.Clear();
         ResetViewExtras();
@@ -66,8 +68,8 @@ public sealed partial class MainViewModel
                 ViewDescription = page.Description;
                 if (page.Title.Length > 0) ViewTitle = page.Title;
                 if (page.ImageUrl != null) ViewImageUrl = page.ImageUrl;
-                foreach (var s in page.Sections.Select(Trim).Take(2)) ViewSections.Add(s);
-                if (page.Sections.Count > 2) _ = AddRowsLaterAsync(page.Sections.Select(Trim).Skip(2).ToList(), ct);
+                foreach (var s in page.Sections.Take(2)) ViewSections.Add(s);
+                if (page.Sections.Count > 2) _ = AddRowsLaterAsync(page.Sections.Skip(2).ToList(), ct);
                 tracks = page.Songs;
                 if (page.Subtitle.Length > 0) ViewSubtitle = page.Subtitle;
             }
@@ -104,6 +106,7 @@ public sealed partial class MainViewModel
             }
             if (dim && CurrentCollection != null) DimUnsaved(CurrentCollection, ViewTitle, tracks);
             Tracks.ReplaceAll(tracks);
+            FindViewArtistPhoto();
             IsLoadingSongs = false;
             if (tracks.Count > 0) _youtube.Warm(tracks[0]);
         }

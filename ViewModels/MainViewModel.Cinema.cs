@@ -21,11 +21,12 @@ public sealed partial class MainViewModel
     partial void OnIsCinemaChanged(bool value)
     {
         if (!value) RefreshQueue();
+        OnPropertyChanged(nameof(BackdropImageUrl));
     }
 
     // ================================================================ library toolbar
 
-    /// <summary>"All", "Playlists" or "Albums".</summary>
+    /// <summary>"All", "Playlists", "Albums" or "Offline".</summary>
     [ObservableProperty] private string _libraryFilter = "All";
 
     /// <summary>The Library page's own search field (filters the tiles by name).</summary>
@@ -41,4 +42,12 @@ public sealed partial class MainViewModel
 
     [RelayCommand]
     private void SetLibraryListMode(string? mode) => LibraryListMode = mode == "list";
+
+    /// <summary>Remembered for next time.</summary>
+    partial void OnLibraryListModeChanged(bool value)
+    {
+        _settings.LibraryList = value;
+        SaveSettingsSoon();
+        OnPropertyChanged(nameof(LibraryLayout));
+    }
 }

@@ -98,11 +98,21 @@ public static class Log
         catch { }
     }
 
+    /// <summary>Today's log with everything so far in it, for opening.</summary>
+    public static string CurrentFile()
+    {
+        Flush();
+        var file = Path.Combine(Dir, $"yesify-{DateTime.Now:yyyy-MM-dd}.log");
+        Directory.CreateDirectory(Dir);
+        if (!File.Exists(file)) File.WriteAllText(file, "Nothing has gone wrong today.\r\n");
+        return file;
+    }
+
     private static void Prune()
     {
         try
         {
-            foreach (var f in new DirectoryInfo(Dir).GetFiles("yesify-*.log").OrderByDescending(f => f.Name).Skip(KeepDays))
+            foreach (var f in new DirectoryInfo(Dir).GetFiles("*.log").OrderByDescending(f => f.LastWriteTimeUtc).Skip(KeepDays))
                 f.Delete();
         }
         catch { }

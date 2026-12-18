@@ -15,7 +15,7 @@ public sealed class CoverService
 {
     private const string FileName = "covers.json";
 
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private readonly HttpClient _http = Net.Client(15);
     private readonly Dictionary<string, string> _cache = Storage.Load<Dictionary<string, string>>(FileName);
     private readonly SemaphoreSlim _gate = new(6);
     private bool _dirty;

@@ -49,7 +49,15 @@ public sealed class LyricWordView : FrameworkElement
     private static readonly Brush FlatBackUnlit = Still(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF));
     private static readonly Brush FlatUnsynced = Still(Color.FromArgb(0xD8, 0xFF, 0xFF, 0xFF));
     private static readonly Brush FlatBackUnsynced = Still(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF));
-    private static SolidColorBrush _accent = Still(Colors.White);
+    private static SolidColorBrush _accent = Still(Colors.White), _ink = Still(Colors.Black);
+
+    // On a light ground.
+    private static readonly Brush LitInk = Still(Color.FromArgb(0xF0, 0x10, 0x10, 0x14));
+    private static readonly Brush BackLitInk = Still(Color.FromArgb(0xC4, 0x10, 0x10, 0x14));
+    private static readonly Brush UnlitInk = Still(Color.FromArgb(0x57, 0x10, 0x10, 0x14));
+    private static readonly Brush BackUnlitInk = Still(Color.FromArgb(0x40, 0x10, 0x10, 0x14));
+    private static readonly Brush UnsyncedInk = Still(Color.FromArgb(0xD0, 0x10, 0x10, 0x14));
+    private static readonly Brush BackUnsyncedInk = Still(Color.FromArgb(0x8C, 0x10, 0x10, 0x14));
 
     private LyricWord? _word;
     private FormattedText? _text;
@@ -107,7 +115,7 @@ public sealed class LyricWordView : FrameworkElement
     {
         if (_progress <= 0 || _fading) return;
         _fading = true;
-        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(560)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(560)) { EasingFunction = Motion.Ease };
         fade.Completed += (_, _) =>
         {
             if (!_fading) return;
@@ -146,17 +154,19 @@ public sealed class LyricWordView : FrameworkElement
 
         // Halftone: flat letters, sung in the accent color.
         var flat = Theme.IsHalftone;
-        if (flat && _accent.Color != Theme.Accent) _accent = Still(Theme.Accent);
+        var paper = Theme.IsLightAt(this);
+        if (flat && _accent.Color != Theme.DarkAccent) _accent = Still(Theme.DarkAccent);
+        if (flat && _ink.Color != Theme.Accent) _ink = Still(Theme.Accent);
 
         if (_word.End == TimeSpan.Zero) // unsynced lyrics: plain, nothing to follow
         {
-            DrawWith(dc, text, flat ? back ? FlatBackUnsynced : FlatUnsynced : back ? BackUnsynced : Unsynced);
+            DrawWith(dc, text, paper ? back ? BackUnsyncedInk : UnsyncedInk : flat ? back ? FlatBackUnsynced : FlatUnsynced : back ? BackUnsynced : Unsynced);
             return;
         }
 
         var lit = Lit;
-        Brush litBrush = flat ? _accent : back ? BackLitGlass : LitGlass;
-        Brush unlitBrush = flat ? back ? FlatBackUnlit : FlatUnlit : back ? BackUnlitGlass : UnlitGlass;
+        Brush litBrush = flat ? paper ? _ink : _accent : paper ? back ? BackLitInk : LitInk : back ? BackLitGlass : LitGlass;
+        Brush unlitBrush = paper ? back ? BackUnlitInk : UnlitInk : flat ? back ? FlatBackUnlit : FlatUnlit : back ? BackUnlitGlass : UnlitGlass;
         var moving = _progress is > 0 and < 1 || lit < 1;
         if (!moving) _unlitDrawn = _litDrawn = null;
         if (moving) dc.DrawDrawing(Drawn(ref _unlitDrawn, text, unlitBrush));

@@ -10,9 +10,9 @@ using Yesify.Services;
 
 namespace Yesify.ViewModels;
 
-public enum ViewMode { Home, Library, Search, Collection, Settings }
+public enum ViewMode { Home, Library, Collection, Explore }
 
-/// <summary>Library, search, and the user's own playlists.</summary>
+/// <summary>The library and the user's own playlists.</summary>
 public sealed partial class MainViewModel
 {
     private readonly LibraryService _library = new();
@@ -24,14 +24,12 @@ public sealed partial class MainViewModel
     [ObservableProperty] private string _viewDescription = "";
 
     public bool IsLibraryView => CurrentView == ViewMode.Library;
-    public bool IsSettingsView => CurrentView == ViewMode.Settings;
-    public bool IsSearchView => CurrentView == ViewMode.Search;
-    public bool IsTrackView => CurrentView is ViewMode.Search or ViewMode.Collection;
+    public bool IsTrackView => CurrentView == ViewMode.Collection;
 
     /// <summary>The "…" menu on the header: anything with songs that can go into a playlist.</summary>
     public bool HasHeaderMenu => CurrentView == ViewMode.Collection && (CurrentCollection != null || CurrentUserPlaylist != null || ViewIsLikedHeader);
 
-    /// <summary>Glass placeholders while a page (artist, album, playlist, Explore...) loads.</summary>
+    /// <summary>Glass placeholders while a page (artist, album, playlist, genre...) loads.</summary>
     public bool ShowPageSkeleton => IsLoading && CurrentView == ViewMode.Collection;
 
     /// <summary>The song list, except while the skeleton stands in for it.</summary>
@@ -41,26 +39,35 @@ public sealed partial class MainViewModel
     {
         OnPropertyChanged(nameof(ShowPageSkeleton));
         OnPropertyChanged(nameof(ShowTrackList));
+        OnPropertyChanged(nameof(ViewIsEmptyPlaylist));
     }
 
     partial void OnCurrentViewChanged(ViewMode value)
     {
+        OnPropertyChanged(nameof(OpenPin));
         OnPropertyChanged(nameof(ShowPageSkeleton));
         OnPropertyChanged(nameof(ShowTrackList));
-        if (value != ViewMode.Search) StopOnlineSearch(clear: true);
-        // The song page stays as it was behind Home, Library and Settings (the next page that opens resets
+        // The song page stays as it was behind Home and Library (the next page that opens resets
         // it behind its skeleton): clearing it here rebuilt the hidden page and stalled every switch ~100 ms.
-        if (value is ViewMode.Home or ViewMode.Library or ViewMode.Settings) IsExploreView = false;
-        OnPropertyChanged(nameof(ShowSearchOnlineSection));
+        if (value != ViewMode.Collection) ViewIsLocal = ViewIsDownloads = false;
+        OnPropertyChanged(nameof(BackdropImageUrl));
         OnPropertyChanged(nameof(IsHomeView));
         OnPropertyChanged(nameof(IsLibraryView));
-        OnPropertyChanged(nameof(IsSettingsView));
-        OnPropertyChanged(nameof(IsSearchView));
+        OnPropertyChanged(nameof(IsExploreView));
         OnPropertyChanged(nameof(IsTrackView));
         OnPropertyChanged(nameof(HasHeaderMenu));
     }
 
-    partial void OnCurrentUserPlaylistChanged(UserPlaylist? value) => OnPropertyChanged(nameof(HasHeaderMenu));
+    partial void OnCurrentUserPlaylistChanged(UserPlaylist? value)
+    {
+        OnPropertyChanged(nameof(HasHeaderMenu));
+        OnPropertyChanged(nameof(OpenPin));
+        OnPropertyChanged(nameof(ViewIsEmptyPlaylist));
+    }
+
+    /// <summary>One of your playlists is open and has nothing in it: the page says how to fill it.</summary>
+    public bool ViewIsEmptyPlaylist => CurrentUserPlaylist != null && !IsLoading && Tracks.Count == 0;
+
     partial void OnViewIsLikedHeaderChanged(bool value) => OnPropertyChanged(nameof(HasHeaderMenu));
 
     // ================================================================ sidebar
@@ -90,32 +97,66 @@ public sealed partial class MainViewModel
     /// </summary>
     private void RefreshLibrary()
     {
-        var items = new List<LibraryItem>();
         var q = (LibraryFilterQuery ?? "").Trim();
+        var items = LibraryTiles(LibraryFilter, q);
+        var all = LibraryFilter == "All" && q.Length == 0 ? items : _settings.PinnedLibrary.Count == 0 ? [] : LibraryTiles("All", "");
+        var sidebar = _settings.PinnedLibrary.Select(k => all.FirstOrDefault(i => i.PinKey == k)).OfType<LibraryItem>().ToList();
+        if (!sidebar.Select(TileKey).SequenceEqual(SidebarPins.Select(TileKey))) SidebarPins.ReplaceAll(sidebar);
+        ShowLibraryTiles(items, q);
+    }
+
+    /// <summary>The pin (<see cref="LibraryItem.PinKey"/>) whose page is open, to mark it in the sidebar; "" for none.</summary>
+    public string OpenPin => CurrentView != ViewMode.Collection ? ""
+        : _hereKey.StartsWith("libalbum:", StringComparison.Ordinal) ? _hereKey["libalbum:".Length..]
+        : _hereKey == "liked" ? "liked"
+        : CurrentUserPlaylist is { } own ? "user:" + own.Id
+        : ViewIsLocal ? "local"
+        : ViewIsDownloads ? "downloads"
+        : CurrentCollection is { } saved ? "saved:" + saved.Id : "";
+
+    /// <summary>What's pinned in Library, as small covers in the sidebar.</summary>
+    public BulkObservableCollection<LibraryItem> SidebarPins { get; } = new();
+
+    private List<LibraryItem> LibraryTiles(string filter, string q)
+    {
+        var items = new List<LibraryItem>();
         bool Match(string title, string sub) =>
             q.Length == 0 || title.Contains(q, StringComparison.OrdinalIgnoreCase) || sub.Contains(q, StringComparison.OrdinalIgnoreCase);
-        var playlists = LibraryFilter is not "Albums";
-        var albums = LibraryFilter is not "Playlists";
+        var offline = filter is "Offline"; // what's on this PC: downloads and your own files
+        var playlists = filter is not ("Albums" or "Offline");
+        var albums = filter is not ("Playlists" or "Offline");
 
-        if (playlists && Match("Liked Songs", ""))
-            items.Add(new LibraryItem(LibraryItemKind.Liked, "Liked Songs", $"{_liked.Tracks.Count} songs", null));
+        if (playlists && Match(L.T("Liked Songs"), ""))
+            items.Add(new LibraryItem(LibraryItemKind.Liked, L.T("Liked Songs"), L.F($"{_liked.Tracks.Count} songs"), null));
         if (playlists)
             foreach (var p in _library.Playlists)
                 if (PlaylistSubtitle(p) is var sub && Match(p.Name, sub))
                     items.Add(new LibraryItem(LibraryItemKind.UserPlaylist, p.Name, sub, p.DisplayCover, p.Id));
+        if ((playlists || offline) && _local.Tracks.Count > 0 && Match(L.T("Your files"), "local"))
+            items.Add(new LibraryItem(LibraryItemKind.Local, L.T("Your files"), L.F($"{LocalSummary} on this PC"), _local.Tracks.Select(t => t.ImageUrl).FirstOrDefault(u => u != null)));
+        if ((playlists || offline) && _youtube.Offline.Count > 0 && Match(L.T("Downloads"), "offline"))
+            items.Add(new LibraryItem(LibraryItemKind.Downloads, L.T("Downloads"), L.F($"{DownloadsCount} · offline"), _youtube.Offline.Tracks.Select(t => t.ImageUrl).FirstOrDefault(u => u != null)));
         foreach (var s in _settings.SavedCollections)
         {
             var isAlbum = s.Kind.IsAlbum();
             if (isAlbum ? !albums : !playlists) continue;
-            var sub = isAlbum ? $"Album · {s.Owner}" : s.Owner;
+            var sub = isAlbum ? L.F($"Album · {s.Owner}") : s.Owner;
             if (Match(s.Name, sub)) items.Add(new LibraryItem(LibraryItemKind.Saved, s.Name, sub, s.ImageUrl, s.Id, s));
         }
         // Albums your saved songs come from (liked, your playlists, saved playlists), most-saved first.
         if (albums)
             foreach (var a in LibraryAlbums())
                 if (Match(a.Title, a.Subtitle)) items.Add(a);
-        RefreshLibrarySongs(q);
-        LibraryEmptyText = items.Count + LibrarySongs.Count > 0 ? "" : q.Length > 0 ? $"Nothing in your library matches “{q}”." : "Nothing here yet.";
+        return items;
+    }
+
+    private void ShowLibraryTiles(List<LibraryItem> items, string q)
+    {
+        items = OrderLibrary(items);
+        var offline = LibraryFilter is "Offline";
+        RefreshLibrarySongs(q, offline);
+        LibraryEmptyText = items.Count + LibrarySongs.Count > 0 ? "" : q.Length > 0 ? L.F($"Nothing in your library matches “{q}”.")
+            : offline ? L.T("Nothing offline yet. Download a song from its menu or a playlist from its page, or add your own files in Settings.") : L.T("Nothing here yet.");
         // Pinned first (in the order they were pinned), then the rest. The page is virtualized (only the
         // rows on screen exist), so hundreds of album tiles can go in at once.
         var pins = _settings.PinnedLibrary;
@@ -143,6 +184,101 @@ public sealed partial class MainViewModel
 
     [ObservableProperty] private string _libraryEmptyText = "";
 
+    // ================================================================ the Library's order
+
+    /// <summary>"own" (as you dragged them), "az" or "added" (newest first). Pinned ones come first either way.</summary>
+    public string LibraryOrder => _settings.LibraryOrder;
+
+    /// <summary>"grid" or "list", for Settings.</summary>
+    public string LibraryLayout => LibraryListMode ? "list" : "grid";
+
+    public bool HasLibraryCustomOrder => _settings.LibraryCustom.Count > 0;
+
+    [RelayCommand]
+    private void SetLibraryOrder(string? order)
+    {
+        if (order is not ("own" or "az" or "added") || order == _settings.LibraryOrder) return;
+        _settings.LibraryOrder = order;
+        SaveSettings();
+        OnPropertyChanged(nameof(LibraryOrder));
+        RefreshLibrary();
+    }
+
+    /// <summary>Your own order goes, back to how the Library lists things by itself.</summary>
+    [RelayCommand]
+    private void ResetLibraryOrder()
+    {
+        if (_settings.LibraryCustom.Count == 0) return;
+        _settings.LibraryCustom.Clear();
+        SaveSettings();
+        OnPropertyChanged(nameof(HasLibraryCustomOrder));
+        RefreshLibrary();
+    }
+
+    /// <summary>The tiles in the chosen order. Liked Songs, your files and Downloads lead in A to Z and newest first.</summary>
+    private List<LibraryItem> OrderLibrary(List<LibraryItem> items)
+    {
+        static bool Leads(LibraryItem i) => i.Kind is LibraryItemKind.Liked or LibraryItemKind.Local or LibraryItemKind.Downloads;
+        switch (_settings.LibraryOrder)
+        {
+            case "az":
+                return [.. items.Where(Leads), .. items.Where(i => !Leads(i)).OrderBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase)];
+            case "added":
+                return [.. items.Where(Leads), .. items.Where(i => !Leads(i)).OrderByDescending(AddedAt)];
+            default:
+                var custom = _settings.LibraryCustom;
+                if (custom.Count == 0) return items;
+                var rank = new Dictionary<string, int>();
+                for (var i = 0; i < custom.Count; i++) rank.TryAdd(custom[i], i);
+                // The ones you placed take the places they had, in your order; new ones stay where they come.
+                var placed = items.Where(i => rank.ContainsKey(i.PinKey)).OrderBy(i => rank[i.PinKey]).ToList();
+                var k = 0;
+                return items.Select(i => rank.ContainsKey(i.PinKey) ? placed[k++] : i).ToList();
+        }
+    }
+
+    private DateTime AddedAt(LibraryItem i) => i.Kind switch
+    {
+        LibraryItemKind.UserPlaylist when i.Id != null && _library.Find(i.Id) is { } p => p.Created,
+        LibraryItemKind.Saved => i.Saved?.Added ?? DateTime.MinValue,
+        _ => DateTime.MinValue, // albums your songs are from: after the rest
+    };
+
+    /// <summary>
+    /// A tile was dragged onto another: it goes before or after it, in your own order from then on. Dropped among
+    /// the pinned ones it's pinned there; dragged out of them it isn't pinned any more.
+    /// </summary>
+    public void MoveLibraryTile(LibraryItem dragged, LibraryItem target, bool after)
+    {
+        if (dragged.PinKey == target.PinKey) return;
+        var pins = _settings.PinnedLibrary;
+        var wasPinned = pins.Remove(dragged.PinKey);
+        if (target.IsPinned && pins.IndexOf(target.PinKey) is var at and >= 0)
+            pins.Insert(after ? at + 1 : at, dragged.PinKey);
+        else
+        {
+            // Everything as it's shown now (whatever the order), with this one moved.
+            var order = OrderLibrary(LibraryTiles("All", "")).Select(i => i.PinKey).Where(key => key != dragged.PinKey).ToList();
+            var to = order.IndexOf(target.PinKey);
+            if (to < 0)
+            {
+                if (wasPinned) pins.Add(dragged.PinKey);
+                return;
+            }
+            order.Insert(after ? to + 1 : to, dragged.PinKey);
+            _settings.LibraryCustom = order;
+            OnPropertyChanged(nameof(HasLibraryCustomOrder));
+            if (_settings.LibraryOrder != "own")
+            {
+                _settings.LibraryOrder = "own";
+                OnPropertyChanged(nameof(LibraryOrder));
+                Note(L.T("Your Library is in your own order now"));
+            }
+        }
+        SaveSettings();
+        RefreshLibrary();
+    }
+
     [RelayCommand]
     private void ShowLibrary()
     {
@@ -165,7 +301,9 @@ public sealed partial class MainViewModel
             case LibraryItemKind.UserPlaylist when _library.Find(item.Id!) is { } p: return OpenUserPlaylistAsync(p);
             case LibraryItemKind.Saved when item.Saved != null: return OpenPlaylistAsync(item.Saved);
             case LibraryItemKind.NewPlaylist: BeginNewPlaylist(); break;
-            case LibraryItemKind.Import: OpenSettings(); break; // Import lives in Settings now
+            case LibraryItemKind.Import: OpenSettings("import"); break;
+            case LibraryItemKind.Local: return OpenLocal();
+            case LibraryItemKind.Downloads: return OpenDownloads();
             case LibraryItemKind.Album: return OpenLibraryAlbumAsync(item);
         }
         return Task.CompletedTask;
@@ -177,205 +315,14 @@ public sealed partial class MainViewModel
         if (CurrentCollection is { } c && IsCurrentSaved && Tracks.Count > 0) _library.CacheImported(c.Id, Tracks);
     }
 
-    // ================================================================ search
-
-    [ObservableProperty] private string _libraryQuery = "";
-    private DispatcherTimer? _searchTimer;
-    private DispatcherTimer? _onlineTimer;
-    private CancellationTokenSource? _onlineCts;
-
-    /// <summary>Search results beyond your library: songs Yesify already fetched for you, then YouTube Music.</summary>
-    public ObservableCollection<Track> SearchOnline { get; } = [];
-
-    [ObservableProperty] private bool _isSearchingOnline;
-    [ObservableProperty] private string _searchOnlineStatus = "";
-
-    /// <summary>The "More songs" divider under your library's results.</summary>
-    public bool ShowSearchOnlineSection =>
-        IsSearchView && (IsSearchingOnline || SearchOnline.Count > 0 || SearchOnlineStatus.Length > 0);
-
-    partial void OnIsSearchingOnlineChanged(bool value) => OnPropertyChanged(nameof(ShowSearchOnlineSection));
-    partial void OnSearchOnlineStatusChanged(string value) => OnPropertyChanged(nameof(ShowSearchOnlineSection));
-
-    [RelayCommand]
-    private void ShowSearch()
-    {
-        Visit("search", () => { ShowSearch(); return Task.CompletedTask; });
-        _viewCts?.Cancel();
-        IsLoading = false;
-        CurrentCollection = null;
-        CurrentUserPlaylist = null;
-        ViewIsLikedHeader = false;
-        ViewImageUrl = null;
-        ViewTitle = ""; // the search bar above the list has the title
-        ViewDescription = "";
-        CurrentView = ViewMode.Search;
-        RunSearch();
-    }
-
-    partial void OnLibraryQueryChanged(string value)
-    {
-        // Search as you type, once typing pauses for a moment.
-        _searchTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(150), DispatcherPriority.Background,
-            (_, _) => { _searchTimer!.Stop(); RunSearch(); }, Dispatcher.CurrentDispatcher);
-        _searchTimer.Stop();
-        _searchTimer.Start();
-    }
-
-    private static string[] QueryWords(string query) =>
-        query.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(w => w.ToLowerInvariant()).ToArray();
-
-    private static bool MatchesAll(Track t, string[] words)
-    {
-        var hay = $"{t.Title} {t.Artist} {t.Album}".ToLowerInvariant();
-        return words.All(hay.Contains);
-    }
-
-    /// <summary>The same song from different places (Spotify, YouTube Music) compares equal.</summary>
-    private static string SongIdentity(Track t)
-    {
-        static string Squash(string s) => new(s.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
-        return Squash(t.Title) + "|" + Squash(t.PrimaryArtist);
-    }
-
-    /// <summary>
-    /// Songs in your library whose title, artist or album contain every word typed, right away; then, once
-    /// typing settles, everything else Yesify can fetch (see <see cref="SearchOnlineAsync"/>).
-    /// </summary>
-    private void RunSearch()
-    {
-        if (CurrentView != ViewMode.Search) return;
-        var words = QueryWords(LibraryQuery);
-        Tracks.Clear();
-        StopOnlineSearch(clear: true);
-        ResetViewExtras();
-        if (words.Length == 0)
-        {
-            ViewSubtitle = "Search your library and all of YouTube Music: songs, artists, albums and playlists.";
-            return;
-        }
-
-        var hits = _library.AllTracks(_liked.Tracks)
-            .Where(t => MatchesAll(t, words))
-            .Take(300)
-            .ToList();
-        for (var i = 0; i < hits.Count; i++)
-        {
-            hits[i].Number = i + 1;
-            hits[i].IsLiked = _liked.Contains(hits[i]);
-            Tracks.Add(hits[i]);
-        }
-        ViewSubtitle = hits.Count == 0 ? "No songs in your library match." : $"{hits.Count} song{(hits.Count == 1 ? "" : "s")} in your library";
-
-        // Online once typing has really paused, so each keystroke doesn't hit the network.
-        IsSearchingOnline = true;
-        var query = LibraryQuery.Trim();
-        _onlineTimer?.Stop();
-        _onlineTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(350), DispatcherPriority.Background,
-            (_, _) => { _onlineTimer!.Stop(); _ = SearchOnlineAsync(query); }, Dispatcher.CurrentDispatcher);
-        _onlineTimer.Start();
-    }
-
-    private void StopOnlineSearch(bool clear)
-    {
-        _onlineTimer?.Stop();
-        _onlineCts?.Cancel();
-        IsSearchingOnline = false;
-        if (!clear) return;
-        // Only when there's something to clear: even an empty Clear() makes the song list (which shows
-        // these under the songs) rebuild every row, which stalled every page switch.
-        if (SearchOnline.Count > 0) SearchOnline.Clear();
-        SearchOnlineStatus = "";
-        OnPropertyChanged(nameof(HasTracks));
-        OnPropertyChanged(nameof(ShowSearchOnlineSection));
-    }
-
-    /// <summary>
-    /// Everything beyond your library that matches: songs Yesify has already fetched for you (Home's
-    /// mixes, artists' popular songs) show at once, then YouTube Music's results are added under them.
-    /// Songs already listed above (in your library) aren't repeated.
-    /// </summary>
-    private async Task SearchOnlineAsync(string query)
-    {
-        _onlineCts?.Cancel();
-        var cts = _onlineCts = new CancellationTokenSource();
-        IsSearchingOnline = true;
-        SearchOnlineStatus = "";
-        var words = QueryWords(query);
-        var have = Tracks.Select(SongIdentity).ToHashSet();
-
-        void Add(IEnumerable<Track> songs)
-        {
-            foreach (var t in songs)
-            {
-                if (!have.Add(SongIdentity(t))) continue;
-                t.Number = SearchOnline.Count + 1;
-                t.IsLiked = _liked.Contains(t);
-                SearchOnline.Add(t);
-            }
-            OnPropertyChanged(nameof(HasTracks));
-            OnPropertyChanged(nameof(ShowSearchOnlineSection));
-        }
-
-        // Artists, albums and playlists, alongside the songs.
-        var pages = _music.SearchAsync(query, cts.Token);
-        try
-        {
-            Add(RecommendedPool().Where(t => MatchesAll(t, words)).Take(10));
-            List<Track> online;
-            try { online = await _music.SearchSongsAsync(query, cts.Token); }
-            catch (OperationCanceledException) { throw; }
-            catch { online = []; }
-            if (online.Count == 0) online = await _youtube.SearchAsync(query, cts.Token); // regular YouTube as a fallback
-            if (cts.IsCancellationRequested) return;
-            Add(online.Take(20));
-            if (SearchOnline.Count == 0) SearchOnlineStatus = "Nothing else found.";
-            await ShowSearchPagesAsync(query, pages, cts);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception) when (!cts.IsCancellationRequested)
-        {
-            SearchOnlineStatus = SearchOnline.Count == 0 ? "Couldn't search online right now. Check your connection." : "";
-        }
-        finally
-        {
-            if (_onlineCts == cts) IsSearchingOnline = false;
-        }
-    }
-
-    /// <summary>
-    /// Search rows from YouTube Music. Artists go on top when one is clearly what was typed
-    /// ("kanye" → Kanye West); otherwise every row goes under the songs.
-    /// </summary>
-    private async Task ShowSearchPagesAsync(string query, Task<MusicSearchResults> pages, CancellationTokenSource cts)
-    {
-        MusicSearchResults found;
-        try { found = await pages; }
-        catch { return; } // the songs are still there
-        if (cts.IsCancellationRequested || CurrentView != ViewMode.Search) return;
-
-        static string Squash(string s) => new(s.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
-        var q = Squash(query);
-        var first = found.Artists.FirstOrDefault();
-        var artistFirst = first != null && q.Length > 1 && (Squash(first.Title).StartsWith(q) || q.StartsWith(Squash(first.Title)));
-
-        if (found.Artists.Count > 0)
-            (artistFirst ? ViewTopSections : ViewSections).Add(new HomeSection { Title = "Artists", Items = found.Artists });
-        if (found.Albums.Count > 0) ViewSections.Add(new HomeSection { Title = "Albums", Items = found.Albums });
-        if (found.Playlists.Count > 0) ViewSections.Add(new HomeSection { Title = "Playlists", Items = found.Playlists });
-        if (found.CommunityPlaylists.Count > 0)
-            ViewSections.Add(new HomeSection { Title = "Community playlists", Subtitle = "Made by YouTube Music listeners", Items = found.CommunityPlaylists });
-    }
-
     // ================================================================ your playlists
 
     public IReadOnlyList<UserPlaylist> UserPlaylists => _library.Playlists;
 
-    private static string PlaylistSubtitle(UserPlaylist p)
-    {
-        var count = p.Tracks.Count == 1 ? "1 song" : $"{p.Tracks.Count} songs";
-        return $"{(p.Author.Length > 0 ? p.Author : "Playlist")} · {count}";
-    }
+    private static string PlaylistSubtitle(UserPlaylist p) => L.Facts(PlaylistFacts(p));
+
+    // (In English: the page takes it apart, see RefreshViewMeta.)
+    private static string PlaylistFacts(UserPlaylist p) => $"{(p.Author.Length > 0 ? p.Author : "Playlist")} · {(p.Tracks.Count == 1 ? "1 song" : $"{p.Tracks.Count} songs")}";
 
     private Task OpenUserPlaylistAsync(UserPlaylist p)
     {
@@ -387,19 +334,19 @@ public sealed partial class MainViewModel
     {
         CurrentUserPlaylist = p;
         ViewDescription = p.Description;
-        return Task.FromResult(($"{p.Name}", PlaylistSubtitle(p), p.DisplayCover, p.Tracks.ToList()));
+        return Task.FromResult(($"{p.Name}", PlaylistFacts(p), p.DisplayCover, p.Tracks.ToList()));
     });
 
     /// <summary>Adds songs to one of your playlists (skipping ones already in it).</summary>
     public void AddToPlaylist(UserPlaylist p, IReadOnlyList<Track> tracks)
     {
         var added = _library.Add(p, tracks);
-        StatusText = added switch
+        Tell(added switch
         {
-            0 => tracks.Count == 1 ? $"Already in “{p.Name}”." : $"All of these are already in “{p.Name}”.",
-            1 => $"Added to “{p.Name}”.",
-            _ => $"Added {added} songs to “{p.Name}”.",
-        };
+            0 => tracks.Count == 1 ? L.F($"Already in “{p.Name}”") : L.F($"All of these are already in “{p.Name}”"),
+            1 => L.F($"Added to “{p.Name}”"),
+            _ => L.F($"Added {added} songs to “{p.Name}”"),
+        });
         if (added > 0)
         {
             RefreshLibrary();
@@ -423,16 +370,16 @@ public sealed partial class MainViewModel
     public void DeletePlaylist(UserPlaylist p)
     {
         _library.Delete(p);
-        StatusText = $"Deleted “{p.Name}”.";
+        Tell(L.F($"Deleted “{p.Name}”"));
         if (CurrentUserPlaylist == p) ShowLibrary();
         else RefreshLibrary();
     }
 
-    /// <summary>Everything shown in the open view (album, playlist, Liked Songs, search results).</summary>
+    /// <summary>Everything shown in the open view (album, playlist, Liked Songs).</summary>
     public IReadOnlyList<Track> ShownTracks => ViewTracks();
 
-    /// <summary>The open view's songs; on Search, your library's matches and then the ones found online.</summary>
-    private List<Track> ViewTracks() => Tracks.Concat(SearchOnline).ToList();
+    /// <summary>The open view's songs, in the order picked.</summary>
+    private List<Track> ViewTracks() => SortedTracks();
 
     /// <summary>Queues everything in the open view (album, playlist, mix, Liked Songs, search results).</summary>
     public void QueueView(bool shuffled, bool next = false) =>
@@ -441,7 +388,7 @@ public sealed partial class MainViewModel
     /// <summary>"Copy to New Playlist": the open album/playlist with its title, description and artwork.</summary>
     public void CopyViewToNewPlaylist()
     {
-        var description = CurrentUserPlaylist?.Description ?? (CurrentCollection != null ? $"From {CurrentCollection.Owner}" : "");
+        var description = CurrentUserPlaylist?.Description ?? (CurrentCollection != null ? L.F($"From {CurrentCollection.Owner}") : "");
         BeginNewPlaylist(Tracks.ToList(), ViewTitle, description, CurrentUserPlaylist?.DisplayCover ?? ViewImageUrl,
                          CurrentUserPlaylist?.Author ?? CurrentCollection?.Owner);
     }
@@ -455,14 +402,14 @@ public sealed partial class MainViewModel
     {
         if (CurrentCollection?.Id != source.Id || IsLoading)
         {
-            StatusText = $"Loading “{source.Name}”…";
+            Working(L.F($"Loading “{source.Name}”"));
             await OpenPlaylistAsync(source);
         }
-        if (CurrentCollection?.Id != source.Id) return; // didn't load (offline?) or the user moved on
+        if (CurrentCollection?.Id != source.Id) { WorkCancelled(); return; } // didn't load (offline?) or the user moved on
         BeginNewPlaylist(Tracks.ToList(), source.Name, "", source.ImageUrl, source.Owner);
         _convertFrom = source;
         EditIsNew = false; // it already exists for the user, so "Save"
-        StatusText = "";
+        WorkCancelled();
     }
 
     /// <summary>Imported playlists in the library, offered as "Add to Playlist" targets.</summary>
@@ -479,11 +426,11 @@ public sealed partial class MainViewModel
         List<Track>? songs = viewing && !IsLoading ? Tracks.ToList() : _library.ImportedTracks(source.Id);
         if (songs == null)
         {
-            StatusText = $"Loading “{source.Name}”…";
+            Working(L.F($"Loading “{source.Name}”"));
             try { songs = await FetchCollectionTracksAsync(source); }
             catch (Exception ex)
             {
-                StatusText = $"Couldn't load “{source.Name}”: {ex.Message}";
+                Fail(L.F($"Couldn't load “{source.Name}”"), ex, "library");
                 return;
             }
         }
@@ -497,12 +444,12 @@ public sealed partial class MainViewModel
         }
         catch (Exception ex)
         {
-            StatusText = $"Couldn't save the playlist: {ex.Message}";
+            Fail(L.T("Couldn't save the playlist"), ex, "library");
             return;
         }
         RemoveSaved(source);
         AddToPlaylist(p, tracks);
-        StatusText += " It's now your own playlist.";
+        Tell(L.F($"Added to “{p.Name}”, now your own playlist"));
         if (viewing) _ = OpenUserPlaylistAsync(p);
     }
 
@@ -596,7 +543,7 @@ public sealed partial class MainViewModel
     private void SavePlaylist()
     {
         var name = EditTitle.Trim();
-        if (name.Length == 0) name = "New Playlist";
+        if (name.Length == 0) name = L.T("New Playlist");
         var description = EditDescription.Trim();
         var author = EditAuthor.Trim();
         try
@@ -608,25 +555,25 @@ public sealed partial class MainViewModel
                 {
                     // The imported entry is replaced by the user's own, editable copy.
                     RemoveSaved(source);
-                    StatusText = $"“{name}” is now your own playlist.";
+                    Tell(L.F($"“{name}” is now your own playlist"));
                     IsEditingPlaylist = false;
                     RefreshLibrary();
                     _ = OpenUserPlaylistAsync(p);
                     return;
                 }
                 var n = p.Tracks.Count;
-                StatusText = n == 0 ? $"Created “{name}”." : $"Created “{name}” with {(n == 1 ? "1 song" : $"{n} songs")}.";
+                Tell(n == 0 ? L.F($"Created “{name}”") : n == 1 ? L.F($"Created “{name}” with 1 song") : L.F($"Created “{name}” with {n} songs"));
             }
             else
             {
                 _library.Update(_editTarget, name, description, author, _pickedCover);
-                StatusText = "Playlist updated.";
+                Tell(L.T("Playlist updated"));
                 if (CurrentUserPlaylist == _editTarget) _ = OpenUserPlaylistAsync(_editTarget);
             }
         }
         catch (Exception ex)
         {
-            StatusText = $"Couldn't save the playlist: {ex.Message}";
+            Fail(L.T("Couldn't save the playlist"), ex, "library");
             return;
         }
         IsEditingPlaylist = false;

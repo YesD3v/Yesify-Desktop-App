@@ -22,3 +22,10 @@ public sealed class SettingRow : ContentControl
 
     public SettingRow() => Focusable = false;
 }
+
+/// <summary>An entry of the list of pages in Settings: an icon and its name.</summary>
+public sealed class NavItem : Button
+{
+    public static readonly DependencyProperty GlyphProperty = DependencyProperty.Register(nameof(Glyph), typeof(string), typeof(NavItem));
+    public string? Glyph { get => (string?)GetValue(GlyphProperty); set => SetValue(GlyphProperty, value); }
+}

@@ -50,7 +50,7 @@ public sealed class LyricsAnimator
     private readonly ItemsControl _list;
     private readonly ScrollViewer _scroller;
     private readonly double _anchor;
-    private readonly double _blurScale;
+    private double _blurScale;
     private bool _perFrame;
     private int _active = -1;
     private int _focus = -1; // the line the blur is centred on: the active one, or the last one sung
@@ -79,6 +79,37 @@ public sealed class LyricsAnimator
         _list.IsVisibleChanged += OnListVisibleChanged;
         _resync = new DispatcherTimer(ResyncDelay, DispatcherPriority.Normal, (_, _) => Resync(), _scroller.Dispatcher);
         _resync.Stop();
+    }
+
+    /// <summary>Blur strength; 0 keeps every line sharp.</summary>
+    public double BlurScale
+    {
+        get => _blurScale;
+        set
+        {
+            if (_blurScale == value) return;
+            _blurScale = value;
+            QueueFocus();
+        }
+    }
+
+    private bool _reflowQueued;
+
+    /// <summary>The lines changed size (text size, spacing, translations): the line being sung goes back to its place.</summary>
+    public void Reflow()
+    {
+        if (_reflowQueued || !_list.IsVisible) return;
+        _reflowQueued = true;
+        _list.Dispatcher.BeginInvoke(() =>
+        {
+            _reflowQueued = false;
+            if (_userScrolled || _active < 0 || Line(_active) is not { IsVisible: true } el) return;
+            foreach (var i in _jumps.Keys.ToList()) if (Container(i) is { } c) Shift(c).Y = 0;
+            _jumps.Clear();
+            var target = _scroller.VerticalOffset + el.TransformToAncestor(_scroller).Transform(new Point(0, 0)).Y - _scroller.ViewportHeight * _anchor;
+            _scroller.BeginAnimation(ScrollAnimator.OffsetProperty, null);
+            _scroller.ScrollToVerticalOffset(Math.Clamp(target, 0, _scroller.ScrollableHeight));
+        }, DispatcherPriority.Loaded);
     }
 
     private bool _renderQueued, _focusQueued;
@@ -118,7 +149,7 @@ public sealed class LyricsAnimator
             _list.Dispatcher.BeginInvoke(() =>
             {
                 _renderQueued = false;
-                Render(_vm.AudioPosition, sweep: true);
+                Render(_vm.LyricsPosition, sweep: true);
             }, DispatcherPriority.Loaded);
         }
     }
@@ -145,7 +176,7 @@ public sealed class LyricsAnimator
         var duration = TimeSpan.FromMilliseconds(320);
         _wheelUntil = DateTime.UtcNow + duration;
         _scroller.BeginAnimation(ScrollAnimator.OffsetProperty,
-            new DoubleAnimation(from, _wheelTarget, duration) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            new DoubleAnimation(from, _wheelTarget, duration) { EasingFunction = Motion.Ease });
     }
 
     /// <summary>Back to following the song: glide (gently) to the line being sung, and focus on it again.</summary>
@@ -188,7 +219,7 @@ public sealed class LyricsAnimator
         if (!perFrame)
         {
             // Paused (or hidden): the audible position, for an exact still frame.
-            Render(_vm.AudioPosition, sweep: true);
+            Render(_vm.LyricsPosition, sweep: true);
         }
     }
 
@@ -206,7 +237,7 @@ public sealed class LyricsAnimator
         _resync.Stop();
     }
 
-    private void OnFrame(object? sender, EventArgs e) => Render(_vm.AudioPosition, sweep: true);
+    private void OnFrame(object? sender, EventArgs e) => Render(_vm.LyricsPosition, sweep: true);
 
     private void Render(TimeSpan pos, bool sweep)
     {
@@ -299,7 +330,7 @@ public sealed class LyricsAnimator
         if (Line(idx) is not { } root) return;
         var scale = Animatable(root);
         var to = active ? 1.0 : 0.96;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var ease = Motion.Ease;
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(to, Ease) { EasingFunction = ease });
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(to, Ease) { EasingFunction = ease });
         if (!active)
@@ -383,7 +414,7 @@ public sealed class LyricsAnimator
     private void SetFocus(FrameworkElement container, FrameworkElement root, double blur, double opacity, bool active, bool instant)
     {
         var d = instant ? new Duration(TimeSpan.Zero) : FocusEase;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var ease = Motion.Ease;
         if (root.Opacity < 1) root.BeginAnimation(UIElement.OpacityProperty, null);
         container.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(opacity, d) { EasingFunction = ease });
         container.CacheMode = active ? null : _cache ??= NewCache();

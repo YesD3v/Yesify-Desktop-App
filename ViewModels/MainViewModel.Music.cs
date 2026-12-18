@@ -10,8 +10,8 @@ using Yesify.Services;
 namespace Yesify.ViewModels;
 
 /// <summary>
-/// YouTube Music: artist, album and playlist pages, Explore (new releases, charts, moods &amp; genres),
-/// radio, "Go to artist / album", and Back through everything you opened.
+/// YouTube Music: artist, album, playlist and genre pages, radio, "Go to artist / album", and Back through
+/// everything you opened.
 /// </summary>
 public sealed partial class MainViewModel
 {
@@ -22,30 +22,45 @@ public sealed partial class MainViewModel
     /// <summary>Rows of tiles under the songs (an artist's albums, an album's other versions, search results).</summary>
     public ObservableCollection<HomeSection> ViewSections { get; } = [];
 
-    /// <summary>Rows above the songs (on Search: the artists you're probably looking for).</summary>
-    public ObservableCollection<HomeSection> ViewTopSections { get; } = [];
-
     /// <summary>Label over the songs when they're only part of the page ("Top songs").</summary>
     [ObservableProperty] private string _viewSongsTitle = "";
 
-    /// <summary>An artist's full song list ("See all songs").</summary>
+    /// <summary>The playlist with all of an artist's songs.</summary>
     [ObservableProperty] private string? _viewAllSongsId;
+
+    /// <summary>The open page is an artist's: the songs are in a shelf that goes on sideways, not in the list.</summary>
+    [ObservableProperty] private bool _viewIsArtist;
+
+    private SongShelf? _artistShelf;
+    private string _artistName = "";
+
+    /// <summary>The open artist's songs, the most played first.</summary>
+    public SongShelf ArtistShelf => _artistShelf ??= new(ArtistNote);
+
+    /// <summary>On an artist's own page their name says nothing: who else is on the song, or its album, and how often it was played.</summary>
+    private string ArtistNote(Track t)
+    {
+        var others = NotInterestedService.SplitArtists(t.Artist).Where(a => !a.Equals(_artistName, StringComparison.OrdinalIgnoreCase)).Take(3).ToList();
+        var first = others.Count > 0 ? L.F($"With {string.Join(", ", others)}") : t.Album;
+        return string.Join(" · ", new[] { first, L.Facts(t.Plays) }.Where(x => x.Length > 0));
+    }
 
     /// <summary>The open page is an artist's: it has a Mix.</summary>
     [ObservableProperty] private bool _hasViewRadio;
     private MusicPage? _viewArtist;
 
-    [ObservableProperty] private bool _isExploreView;
-
     private void ResetViewExtras()
     {
         ViewSections.Clear();
-        ViewTopSections.Clear();
         ViewSongsTitle = "";
         ViewAllSongsId = null;
         HasViewRadio = false;
         _viewArtist = null;
-        IsExploreView = false;
+        ViewIsArtist = false;
+        ShowArtist(null);
+        ArtistShelf.Clear();
+        ViewArtistImage = null;
+        ResetSongOrder();
     }
 
     // ================================================================ back
@@ -57,6 +72,13 @@ public sealed partial class MainViewModel
 
     public bool CanGoBack => _back.Count > 0;
 
+    /// <summary>Which page is open. It changes the moment another one is asked for, and not when the same one reloads.</summary>
+    public string PageKey => _hereKey;
+
+    // Pages gone back from. Opening something new forgets them, like a browser.
+    private readonly List<(string Key, Func<Task> Open)> _forward = [];
+    public bool CanGoForward => _forward.Count > 0;
+
     /// <summary>Called first thing by everything that opens a page: remembers where you were, for Back.</summary>
     private void Visit(string key, Func<Task> open)
     {
@@ -65,10 +87,14 @@ public sealed partial class MainViewModel
         {
             _back.Add((_hereKey, _here ?? (() => { ShowHome(); return Task.CompletedTask; })));
             if (_back.Count > 50) _back.RemoveAt(0);
+            if (!_goingForward) _forward.Clear();
         }
         _here = open;
         _hereKey = key;
+        OnPropertyChanged(nameof(PageKey));
+        OnPropertyChanged(nameof(OpenPin));
         OnPropertyChanged(nameof(CanGoBack));
+        OnPropertyChanged(nameof(CanGoForward));
     }
 
     [RelayCommand]
@@ -77,51 +103,66 @@ public sealed partial class MainViewModel
         if (_back.Count == 0) return;
         var (_, open) = _back[^1];
         _back.RemoveAt(_back.Count - 1);
+        _forward.Add((_hereKey, _here ?? (() => { ShowHome(); return Task.CompletedTask; })));
         _goingBack = true;
         try { _ = open(); }
         finally { _goingBack = false; }
         OnPropertyChanged(nameof(CanGoBack));
+        OnPropertyChanged(nameof(CanGoForward));
+    }
+
+    private bool _goingForward;
+
+    [RelayCommand]
+    private void GoForward()
+    {
+        if (_forward.Count == 0) return;
+        var (_, open) = _forward[^1];
+        _forward.RemoveAt(_forward.Count - 1);
+        _goingForward = true; // (the page being left goes into Back as usual)
+        try { _ = open(); }
+        finally { _goingForward = false; }
+        OnPropertyChanged(nameof(CanGoForward));
     }
 
     // ================================================================ pages
 
     /// <summary>Opens a YouTube Music page as a song list with rows of tiles under it.</summary>
-    private Task OpenMusicPageAsync(string key, Func<CancellationToken, Task<MusicPage>> load, bool explore = false)
+    private Task OpenMusicPageAsync(string key, Func<CancellationToken, Task<MusicPage>> load)
     {
-        var self = (Func<Task>)(() => OpenMusicPageAsync(key, load, explore));
-        Visit(key, self);
+        Visit(key, () => OpenMusicPageAsync(key, load));
         SelectedPlaylist = null;
         return LoadViewAsync(async ct =>
         {
-            IsExploreView = explore;
             var page = await load(ct);
             ct.ThrowIfCancellationRequested();
             CurrentCollection = page.Collection;
             ViewDescription = page.Description;
-            ViewSongsTitle = page.Songs.Count > 0 ? page.SongsTitle : "";
+            ViewSongsTitle = page.Songs.Count > 0 ? L.T(page.SongsTitle) : "";
             ViewAllSongsId = page.AllSongsId;
             HasViewRadio = page.RadioPlaylistId != null || page.RadioVideoId != null;
             _viewArtist = HasViewRadio ? page : null;
+            var songs = page.AllSongs.Count > 0 ? page.AllSongs : page.Songs;
+            ViewIsArtist = page.IsArtist && songs.Count > 0;
+            if (ViewIsArtist)
+            {
+                _artistName = page.Title;
+                foreach (var t in songs) Mark(t);
+                ArtistShelf.Show(songs);
+            }
+            ShowArtist(page.IsArtist ? page : null);
+            if (page.BannerUrl != null) ViewDescription = ""; // it's in About
             // The first rows come with the page; the rest (below the fold) are added once it has faded in,
             // one per idle moment, so building them never makes the entrance or scrolling stutter.
-            var rows = page.Sections.Select(Trim).ToList();
+            var rows = page.Sections;
             foreach (var s in rows.Take(2)) ViewSections.Add(s);
             if (rows.Count > 2) _ = AddRowsLaterAsync(rows.Skip(2).ToList(), ct);
             var subtitle = page.Subtitle;
             if (page.Collection != null && page.Songs.Count > 0 && !subtitle.Contains("song"))
                 subtitle = string.Join(" · ", new[] { subtitle, $"{page.Songs.Count} songs" }.Where(x => x.Length > 0));
-            return (page.Title, subtitle, page.ImageUrl, page.Songs);
+            return (page.Title, subtitle, page.ImageUrl, songs);
         });
     }
-
-    /// <summary>
-    /// A one-row section only ever shows the tiles that fit across the window (six at 1280 px), but every
-    /// tile in it gets built and its picture loaded. Fourteen covers even a very wide window; a "Show all"
-    /// page still lists everything, and song tiles keep the whole row to play through.
-    /// </summary>
-    private static HomeSection Trim(HomeSection s) =>
-        s.Wrap || s.Items.Count <= 14 ? s
-            : new HomeSection { Title = s.Title, Subtitle = s.Subtitle, Items = s.Items.Take(14).ToList(), MoreId = s.MoreId, MoreParams = s.MoreParams };
 
     private async Task AddRowsLaterAsync(List<HomeSection> rows, CancellationToken ct)
     {
@@ -131,6 +172,7 @@ public sealed partial class MainViewModel
             foreach (var s in rows)
             {
                 if (ct.IsCancellationRequested) return;
+                s.IsBelow = true;
                 ViewSections.Add(s);
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
             }
@@ -158,11 +200,11 @@ public sealed partial class MainViewModel
             return page;
         });
 
-    /// <summary>A page of rows: a genre, new releases, an artist's discography, "See all" of a row.</summary>
+    /// <summary>A page of rows: a genre, an artist's discography, everything in a row.</summary>
     public Task OpenMusicBrowseAsync(string browseId, string? @params, string title)
     {
-        if (@params == null && browseId.StartsWith("VL")) return OpenMusicPlaylistAsync(browseId);
-        if (@params == null && browseId.StartsWith("MPREb")) return OpenMusicAlbumAsync(browseId);
+        if (browseId.StartsWith("VL")) return OpenMusicPlaylistAsync(browseId, title.Length > 0 && CurrentView == ViewMode.Collection && ViewIsArtist ? $"{ViewTitle}: {title.ToLowerInvariant()}" : null);
+        if (browseId.StartsWith("MPREb")) return OpenMusicAlbumAsync(browseId);
         if (@params == null && browseId.StartsWith("UC")) return OpenMusicArtistAsync(browseId);
         return OpenMusicPageAsync($"browse:{browseId}:{@params}", async ct =>
         {
@@ -173,33 +215,81 @@ public sealed partial class MainViewModel
             if (page.Sections.Count == 1 && !page.Sections[0].Wrap)
             {
                 var only = page.Sections[0];
-                page.Sections[0] = new HomeSection { Title = only.Title == page.Title ? "" : only.Title, Items = only.Items, Wrap = true };
+                page.Sections[0] = new HomeSection { KeptTitle = only.Title == page.Title ? "" : only.KeptTitle, Items = only.Items, Wrap = true };
             }
+            if (page.Subtitle.Length == 0) page.Title = L.T(page.Title); // a mood or a genre
             return page;
         });
     }
-
-    private MusicPage? _explore;
-    private DateTime _exploreUtc;
-
-    [RelayCommand]
-    private Task ShowExplore() => OpenMusicPageAsync("explore", async ct =>
-    {
-        if (_explore == null || DateTime.UtcNow - _exploreUtc > TimeSpan.FromMinutes(30))
-        {
-            _explore = await _music.ExploreAsync(ct);
-            _exploreUtc = DateTime.UtcNow;
-        }
-        return _explore;
-    }, explore: true);
 
     [RelayCommand]
     private Task OpenSectionMore(HomeSection? section) =>
         section?.MoreId is { } id ? OpenMusicBrowseAsync(id, section.MoreParams, section.Title) : Task.CompletedTask;
 
+    /// <summary>An artist's songs as a list, to search and sort.</summary>
     [RelayCommand]
-    private Task SeeAllSongs() =>
-        ViewAllSongsId is { } id ? OpenMusicPlaylistAsync(id, $"{ViewTitle}: all songs") : Task.CompletedTask;
+    private Task OpenAllSongs() =>
+        ViewAllSongsId is { } id ? OpenMusicPlaylistAsync(id, L.F($"{ViewTitle}: all songs")) : Task.CompletedTask;
+
+    // ================================================================ rows and shelves that go on
+
+    /// <summary>The end of a row is near: adds the rest of it.</summary>
+    public async Task FillSectionAsync(HomeSection row)
+    {
+        if (row.MoreId is not { } id || row.IsFilled || row.Wrap || row.Items.Count == 0) return;
+        row.IsFilled = true; // asked for, once
+        try
+        {
+            if (row.Items[0] is { Kind: HomeItemKind.Track, Tracks: { } songs })
+            {
+                var more = id.StartsWith("VL", StringComparison.Ordinal)
+                    ? (await _music.PlaylistAsync(id, CancellationToken.None, max: 100)).Songs
+                    : (await _music.BrowseAsync(id, row.MoreParams, CancellationToken.None)).Sections.SelectMany(s => s.Items)
+                        .Where(i => i.Kind == HomeItemKind.Track && i.Tracks != null).Select(i => i.Tracks![i.Index]).ToList();
+                var have = songs.Select(t => t.YouTubeId ?? t.Key).ToHashSet();
+                foreach (var t in more.Where(t => have.Add(t.YouTubeId ?? t.Key)))
+                {
+                    songs.Add(t); // the tiles share it: playing one goes on through the new ones
+                    Add(new HomeItem { Kind = HomeItemKind.Track, Title = t.Title, Subtitle = t.Artist, ImageUrl = t.ImageUrl, Tracks = songs, Index = songs.Count - 1 });
+                }
+            }
+            else
+            {
+                if (id.StartsWith("VL", StringComparison.Ordinal) || id.StartsWith("MPREb", StringComparison.Ordinal) || row.MoreParams == null && id.StartsWith("UC", StringComparison.Ordinal)) return;
+                var page = await _music.BrowseAsync(id, row.MoreParams, CancellationToken.None);
+                var have = row.Items.Select(i => i.Id ?? i.Title).ToHashSet();
+                var kind = row.Items[0].Kind;
+                foreach (var item in page.Sections.SelectMany(s => s.Items).Where(i => i.Kind == kind && have.Add(i.Id ?? i.Title)))
+                {
+                    if (item.By.Length == 0) item.By = row.Items[0].By;
+                    Add(item);
+                }
+            }
+        }
+        catch (Exception e) { Log.Info("music", $"the rest of “{row.Title}” didn't come: {Log.Describe(e)}"); }
+
+        void Add(HomeItem item)
+        {
+            row.Items.Add(item);
+            row.Shown.Add(item);
+        }
+    }
+
+    /// <summary>The end of an artist's shelf is near: the songs past the first hundred.</summary>
+    public async Task FillArtistSongsAsync()
+    {
+        if (ArtistShelf.IsWhole || ViewAllSongsId is not { } id) return;
+        ArtistShelf.IsWhole = true; // asked for, once
+        var page = _hereKey;
+        try
+        {
+            var all = (await _music.PlaylistAsync(id, CancellationToken.None, max: 500)).Songs;
+            if (page != _hereKey || !ViewIsArtist) return;
+            foreach (var t in all) Mark(t);
+            ArtistShelf.Add(all);
+        }
+        catch (Exception e) { Log.Info("music", $"the rest of {ViewTitle}'s songs didn't come: {Log.Describe(e)}"); }
+    }
 
     // ================================================================ artist / album of a song
 
@@ -212,17 +302,17 @@ public sealed partial class MainViewModel
             await OpenMusicArtistAsync(track.ArtistId);
             return;
         }
-        StatusText = $"Finding {track.PrimaryArtist}…";
+        Working(L.F($"Finding {track.PrimaryArtist}"));
         try
         {
             if (await _music.FindArtistAsync(track.PrimaryArtist, CancellationToken.None) is { Id: { } id })
             {
-                StatusText = "";
+                WorkCancelled();
                 await OpenMusicArtistAsync(id);
             }
-            else StatusText = $"Couldn't find {track.PrimaryArtist} on YouTube Music.";
+            else Fail(L.F($"Couldn't find {track.PrimaryArtist}"));
         }
-        catch (Exception ex) { StatusText = $"Couldn't open the artist: {ex.Message}"; }
+        catch (Exception ex) { Fail(L.T("Couldn't open the artist"), ex, "music"); }
     }
 
     public static bool HasAlbum(Track t) => t.AlbumId != null || (t.Album.Length > 0 && t.Album != "YouTube");
@@ -236,17 +326,17 @@ public sealed partial class MainViewModel
             await OpenMusicAlbumAsync(track.AlbumId);
             return;
         }
-        StatusText = $"Finding “{track.Album}”…";
+        Working(L.F($"Finding “{track.Album}”"));
         try
         {
             if (await _music.FindAlbumAsync(track.Album, track.PrimaryArtist, CancellationToken.None) is { Id: { } id })
             {
-                StatusText = "";
+                WorkCancelled();
                 await OpenMusicAlbumAsync(id);
             }
-            else StatusText = $"Couldn't find “{track.Album}” on YouTube Music.";
+            else Fail(L.F($"Couldn't find “{track.Album}”"));
         }
-        catch (Exception ex) { StatusText = $"Couldn't open the album: {ex.Message}"; }
+        catch (Exception ex) { Fail(L.T("Couldn't open the album"), ex, "music"); }
     }
 
     // ================================================================ radio
@@ -256,17 +346,19 @@ public sealed partial class MainViewModel
     private async Task StartRadio(Track? track)
     {
         if (track == null) return;
-        StatusText = $"Starting radio from “{track.Title}”…";
+        Working(L.F($"Starting radio from “{track.Title}”"));
         try
         {
             var videoId = await _youtube.VideoIdAsync(track, CancellationToken.None);
             var songs = await _music.RadioAsync(videoId, null, CancellationToken.None);
+            var rules = TasteRules();
+            songs.RemoveAll(t => !rules.Allows(t));
             // Keep the very same song object first, so it keeps its like and lyrics.
             songs.RemoveAll(t => t.YouTubeId == videoId);
             songs.Insert(0, track);
-            PlayRadio(songs, $"Radio based on “{track.Title}”.");
+            PlayRadio(songs, L.F($"Radio from “{track.Title}”"));
         }
-        catch (Exception ex) { StatusText = $"Couldn't start the radio: {ex.Message}"; }
+        catch (Exception ex) { Fail(L.T("Couldn't start the radio"), ex, "music"); }
     }
 
     [RelayCommand]
@@ -281,14 +373,14 @@ public sealed partial class MainViewModel
 
     private async Task PlayArtistMixAsync(string name, Func<Task<MusicPage>> load)
     {
-        StatusText = $"Making {name} Mix…";
+        Working(L.F($"Making {name} Mix"));
         try
         {
             var songs = await ArtistMixAsync(await load(), CancellationToken.None);
-            if (songs.Count == 0) StatusText = $"Couldn't find enough songs for {name} Mix.";
-            else PlayRadio(songs, $"Playing {name} Mix.");
+            if (songs.Count == 0) Fail(L.F($"Not enough songs for {name} Mix"));
+            else PlayRadio(songs, L.F($"Playing {name} Mix"));
         }
-        catch (Exception ex) { StatusText = $"Couldn't make the Mix: {ex.Message}"; }
+        catch (Exception ex) { Fail(L.T("Couldn't make the Mix"), ex, "music"); }
     }
 
     /// <summary>
@@ -306,7 +398,7 @@ public sealed partial class MainViewModel
         }
 
         var similar = artist.Sections.SelectMany(s => s.Items)
-            .Where(i => i.Kind == HomeItemKind.MusicArtist && i.Id != null && !_notInterested.Has(i))
+            .Where(i => i.Kind == HomeItemKind.MusicArtist && i.Id != null && !_notInterested.Current.Artist(i.Title))
             .DistinctBy(i => i.Id).Take(8).ToList();
         var ownTask = artist.AllSongsId is { } all
             ? Quietly(async () => (await _music.PlaylistAsync(all, ct, max: 100)).Songs)
@@ -314,6 +406,7 @@ public sealed partial class MainViewModel
         var othersTask = Task.WhenAll(similar.Select(a => Quietly(async () => (await _music.ArtistAsync(a.Id!, ct, fans: false)).Songs)));
         await Task.WhenAll(ownTask, othersTask);
 
+        var rules = TasteRules();
         // Popular first, shaken up a little, liked songs given a push.
         double Score(Track t, int rank, double falloff) =>
             (_liked.Contains(t) ? 1.6 : 1) / (1 + falloff * rank) * (0.6 + 0.8 * Random.Shared.NextDouble());
@@ -328,7 +421,7 @@ public sealed partial class MainViewModel
         {
             while (from.TryDequeue(out var t))
             {
-                if (_notInterested.Has(t) || !taken.Add(NotInterestedService.TitleKey(t.Title, t.Artist))) continue;
+                if (!rules.Allows(t) || !taken.Add(NotInterestedService.TitleKey(t.Title, t.Artist))) continue;
                 mix.Add(t);
                 return true;
             }
@@ -349,13 +442,13 @@ public sealed partial class MainViewModel
     {
         if (songs.Count == 0)
         {
-            StatusText = "YouTube Music didn't suggest anything for that.";
+            Fail(L.T("YouTube Music had nothing to suggest"));
             return;
         }
         foreach (var t in songs) t.IsLiked = _liked.Contains(t);
         Shuffle = false;
-        StartContext(songs, 0);
-        StatusText = status;
+        StartContext(songs, 0, picked: true);
+        Tell(status);
     }
 
     // ================================================================ songs behind a tile
@@ -379,6 +472,8 @@ public sealed partial class MainViewModel
 
     private async Task<List<Track>?> MusicItemTracksAsync(HomeItem item)
     {
+        if (item.Kind == HomeItemKind.NamedAlbum)
+            item = await FindNamedAsync(item, CancellationToken.None) ?? throw new InvalidOperationException("YouTube Music doesn't have it");
         if (item.Id is not { } id) return null;
         return item.Kind switch
         {
@@ -393,17 +488,17 @@ public sealed partial class MainViewModel
     public async Task<List<Track>?> ViewAllSongsAsync()
     {
         if (ViewAllSongsId is not { } id) return ShownTracks.ToList();
-        StatusText = $"Loading all of {ViewTitle}'s songs…";
+        Working(L.F($"Loading all of {ViewTitle}'s songs"));
         try
         {
             var songs = (await _music.PlaylistAsync(id, CancellationToken.None, max: 500)).Songs;
-            StatusText = "";
+            WorkCancelled();
             foreach (var t in songs) t.IsLiked = _liked.Contains(t);
             return songs;
         }
         catch (Exception ex)
         {
-            StatusText = $"Couldn't load the songs: {ex.Message}";
+            Fail(L.T("Couldn't load the songs"), ex, "music");
             return null;
         }
     }
@@ -432,15 +527,30 @@ public sealed partial class MainViewModel
     // ================================================================ library
 
     /// <summary>Saves a YouTube Music album or playlist tile to the library without opening it.</summary>
-    public void SaveMusicItem(HomeItem item)
+    public async Task SaveHomeItemAsync(HomeItem item)
     {
+        if (item.Kind == HomeItemKind.NamedAlbum)
+        {
+            if (IsSaved(item))
+            {
+                Tell(L.F($"“{item.Title}” is already in your library"));
+                return;
+            }
+            Working(L.F($"Adding “{item.Title}”"));
+            try { item = await FindNamedAsync(item, CancellationToken.None) ?? throw new InvalidOperationException("YouTube Music doesn't have it"); }
+            catch (Exception e)
+            {
+                Fail(L.F($"Couldn't add “{item.Title}”"), e, "library");
+                return;
+            }
+        }
         if (item.Id is not { } id || item.Kind is not (HomeItemKind.MusicAlbum or HomeItemKind.MusicPlaylist)) return;
         if (_settings.SavedCollections.Any(s => s.Id == id))
         {
-            StatusText = $"“{item.Title}” is already in your library.";
+            Tell(L.F($"“{item.Title}” is already in your library"));
             return;
         }
-        var parts = item.Subtitle.Split(" · ");
+        var parts = item.KeptSubtitle.Split(" · ");
         _settings.SavedCollections.Insert(0, new PlaylistInfo
         {
             Id = id,
@@ -448,11 +558,14 @@ public sealed partial class MainViewModel
             Owner = parts.Length > 1 ? parts[1] : parts[0],
             ImageUrl = item.ImageUrl,
             Kind = item.Kind == HomeItemKind.MusicAlbum ? CollectionKind.MusicAlbum : CollectionKind.MusicPlaylist,
+            Added = DateTime.Now,
         });
         SaveSettings();
         RefreshSidebar();
-        StatusText = $"Added “{item.Title}” to your library.";
+        Tell(L.F($"Added “{item.Title}” to your library"));
     }
 
-    public bool IsSaved(HomeItem item) => item.Id != null && _settings.SavedCollections.Any(s => s.Id == item.Id);
+    public bool IsSaved(HomeItem item) => item.Kind == HomeItemKind.NamedAlbum
+        ? NotInterestedService.AlbumKey(item.Title, item.By) is var key && _settings.SavedCollections.Any(s => s.Kind.IsAlbum() && NotInterestedService.AlbumKey(s.Name, s.Owner) == key)
+        : item.Id != null && _settings.SavedCollections.Any(s => s.Id == item.Id);
 }

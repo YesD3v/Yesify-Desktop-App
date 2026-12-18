@@ -48,9 +48,8 @@ public static class Equalizer
         Interlocked.Increment(ref _version);
     }
 
-    /// <summary>The preset these gains are, or "Custom".</summary>
-    public static string PresetOf(IReadOnlyList<double> gains) =>
-        Presets.FirstOrDefault(p => p.Gains.Select((g, i) => Math.Abs(g - gains[i]) < 0.26).All(x => x)).Name ?? "Custom";
+    /// <summary>Whether two curves are the same one.</summary>
+    public static bool Same(IReadOnlyList<double> a, IReadOnlyList<double> b) => a.Count == b.Count && a.Select((g, i) => Math.Abs(g - b[i]) < 0.26).All(x => x);
 
     internal static int Version => Volatile.Read(ref _version);
     internal static bool IsOn => _enabled;
@@ -78,15 +77,10 @@ public sealed class EqualizerProvider(ISampleProvider source) : ISampleProvider
             var bands = _filters[i % channels];
             var s = buffer[offset + i];
             for (var b = 0; b < bands.Length; b++) s = bands[b].Transform(s);
-            s *= _preamp;
-            // keep boosted peaks from clipping harshly
-            buffer[offset + i] = s > 1f ? Soft(s) : s < -1f ? -Soft(-s) : s;
+            buffer[offset + i] = s * _preamp; // (peaks are caught at the end, see LimiterProvider)
         }
         return read;
     }
-
-    /// <summary>Above full scale, bends smoothly toward 1 instead of cutting off.</summary>
-    private static float Soft(float x) => (float)(1 + Math.Tanh(x - 1) * 0.1);
 
     private void Rebuild()
     {

@@ -31,7 +31,7 @@ public static class AsyncImage
     private const long DiskLimitBytes = 160L * 1024 * 1024;
 
     private static readonly string DiskDir = Path.Combine(Storage.LocalDir, "covers");
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private static readonly HttpClient Http = Net.Client(20);
     /// <summary>
     /// Decoded covers, least recently used dropped first once they pass <see cref="CacheBytes"/>. (It used
     /// to keep up to 800 of any size, which could hold hundreds of MB of pictures nobody was looking at.)
@@ -158,6 +158,7 @@ public static class AsyncImage
         var url = d is Image ? GetUrl(d) : GetBackgroundUrl(d);
         var width = GetWidth(d);
         var decode = DecodeWidth(d, width);
+        DynamicTint.Follow(d, url);
         if (string.IsNullOrEmpty(url) || GetHold(d))
         {
             Apply(d, null, fade: false);

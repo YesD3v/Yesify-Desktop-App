@@ -6,6 +6,8 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -33,14 +35,14 @@ public sealed record UpdateInfo(
     string Notes,               // Markdown: the release notes, or one "- " line per commit
     string? DownloadUrl,
     string? Sha256,             // lower-case hex, from GitHub's asset digest
-    int CommitCount,
+    int CommitCount,            // or, for releases, how many versions newer than this copy there are
     string? Branch,
     DateTime LocalTime);        // when this copy was downloaded / built
 
 public sealed record UpdateProgress(string Stage, double? Fraction, string Detail, bool CanCancel);
 
 /// <summary>
-/// Yesify's updater. Each launch it asks GitHub whether there's something newer than the running copy:
+/// Yesify's updater. At launch and every few hours it asks GitHub whether there's something newer than the running copy:
 /// <list type="bullet">
 /// <item>The released exe: the latest release's <c>Yesify.exe</c> counts as newer when it was uploaded after
 /// this exe was downloaded (its file time), unless it is in fact the very same file (same SHA-256).</item>
@@ -48,9 +50,10 @@ public sealed record UpdateProgress(string Stage, double? Fraction, string Detai
 /// the default branch on GitHub.</item>
 /// <item>Built from source without git: commits on the default branch newer than the newest source file.</item>
 /// </list>
-/// Installing swaps the new files in next to the running ones: Windows lets a running exe or dll be renamed
-/// (not deleted), so the old files step aside as <c>*.old</c>, the new copy starts, waits for this one to
-/// exit, and clears them away.
+/// Getting one (<see cref="PrepareAsync"/>) leaves the running copy alone: the download goes to the app's own
+/// folder, carries on from what's there after a pause, a lost connection or a restart, and is checked. It goes in
+/// (<see cref="PutIn"/>) when Yesify closes, or else the next time it starts: Windows lets a running exe or dll be
+/// renamed (not deleted), so the old files step aside as <c>*.yesify-old</c> and are cleared away by the new copy.
 /// </summary>
 public static class Updater
 {
@@ -70,15 +73,15 @@ public static class Updater
 
     private static HttpClient CreateHttp()
     {
-        var http = new HttpClient(new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All })
-        {
-            Timeout = Timeout.InfiniteTimeSpan, // each call brings its own cancellation
-        };
+        var http = Net.Compressed(0); // no time limit: each call brings its own cancellation
         http.DefaultRequestHeaders.UserAgent.ParseAdd("Yesify-Updater");
         return http;
     }
 
     // ---------------------------------------------------------------- the running copy
+
+    /// <summary>The day this copy was made: "2026.12.17", with a number after it when there were more that day.</summary>
+    public static string Version => typeof(Updater).Assembly.GetName().Version is { } v ? v.ToString(v.Revision > 0 ? 4 : 3) : "";
 
     /// <summary>The git commit this copy was built from, when it was built in a clone.</summary>
     public static string? BuildCommit => Metadata("YesifyCommit");
@@ -109,30 +112,44 @@ public static class Updater
     private static async Task<UpdateInfo?> CheckReleaseAsync(CancellationToken ct)
     {
         if (Environment.ProcessPath is not { } exe || !File.Exists(exe)) return null;
-        using var doc = await GetJsonAsync($"{Api}/releases/latest", ct);
+        using var doc = await GetJsonAsync($"{Api}/releases?per_page=20", ct);
         if (doc == null) return null;
-        var release = doc.RootElement;
-        if (Bool(release, "draft") || Bool(release, "prerelease")) return null;
-
-        var asset = release.GetProperty("assets").EnumerateArray()
-            .FirstOrDefault(a => string.Equals(Str(a, "name"), ExeName, StringComparison.OrdinalIgnoreCase));
-        if (asset.ValueKind != JsonValueKind.Object || Str(asset, "browser_download_url") is not { } url) return null;
-
-        // Uploaded before this exe was downloaded (or published here): nothing newer.
-        var uploaded = asset.GetProperty("updated_at").GetDateTimeOffset();
         var local = File.GetLastWriteTimeUtc(exe);
-        if (uploaded.UtcDateTime <= local && !Simulate) return null;
+        string? mine = null; // this exe's checksum, once it's needed
+        var newer = new List<(JsonElement Release, JsonElement Asset)>(); // newest first
+        foreach (var release in doc.RootElement.EnumerateArray())
+        {
+            if (Bool(release, "draft") || Bool(release, "prerelease")) continue;
+            var asset = release.GetProperty("assets").EnumerateArray()
+                .FirstOrDefault(a => string.Equals(Str(a, "name"), ExeName, StringComparison.OrdinalIgnoreCase));
+            if (asset.ValueKind != JsonValueKind.Object || Str(asset, "browser_download_url") == null) continue;
+            if (!Simulate)
+            {
+                // Uploaded before this exe was downloaded (or made here): nothing newer from here on.
+                if (asset.GetProperty("updated_at").GetDateTimeOffset().UtcDateTime <= local) break;
+                // Newer on paper, but maybe the very same file (downloaded again, or the build that was uploaded).
+                if (Digest(asset) is { } sha ? sha == (mine ??= await Task.Run(() => HashFile(exe), ct)) : new FileInfo(exe).Length == Size(asset)) break;
+            }
+            newer.Add((release, asset));
+            if (Simulate) break;
+        }
+        if (newer.Count == 0) return null;
 
-        // Newer on paper, but maybe the very same file (downloaded again, or the build that was uploaded).
-        var size = asset.TryGetProperty("size", out var s) ? s.GetInt64() : 0;
-        var sha = Str(asset, "digest") is { } digest && digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
-            ? digest[7..].ToLowerInvariant() : null;
-        if (!Simulate && (sha != null ? await Task.Run(() => HashFile(exe), ct) == sha : new FileInfo(exe).Length == size)) return null;
-
-        var (title, tagline) = SplitName(Str(release, "name") ?? Str(release, "tag_name") ?? "Yesify");
-        return new UpdateInfo(UpdateKind.Release, title, tagline, uploaded, size, CleanReleaseNotes(Str(release, "body") ?? ""),
-            url, sha, 0, null, local);
+        static (string Title, string Tagline) Named(JsonElement r) => SplitName(Str(r, "name") ?? Str(r, "tag_name") ?? "Yesify");
+        static string Notes(JsonElement r) => CleanReleaseNotes(Str(r, "body") ?? "");
+        var (title, tagline) = Named(newer[0].Release);
+        // Several versions behind: what's new in each of them.
+        var notes = newer.Count == 1 ? Notes(newer[0].Release)
+            : string.Join("\n", newer.Select(n => Named(n.Release) is var (t, line) ? $"## {t}{(line.Length > 0 ? ": " + line : "")}\n{Notes(n.Release)}" : ""));
+        var newest = newer[0].Asset;
+        return new UpdateInfo(UpdateKind.Release, title, tagline, newest.GetProperty("updated_at").GetDateTimeOffset(), Size(newest), notes,
+            Str(newest, "browser_download_url"), Digest(newest), newer.Count, null, local);
     }
+
+    private static long Size(JsonElement asset) => asset.TryGetProperty("size", out var s) ? s.GetInt64() : 0;
+
+    private static string? Digest(JsonElement asset) =>
+        Str(asset, "digest") is { } d && d.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ? d[7..].ToLowerInvariant() : null;
 
     private static async Task<UpdateInfo?> CheckGitAsync(string commit, CancellationToken ct)
     {
@@ -214,69 +231,194 @@ public static class Updater
         return doc != null && Str(doc.RootElement, "default_branch") is { } b ? b : "main";
     }
 
-    // ---------------------------------------------------------------- installing
+    // ---------------------------------------------------------------- what's here of one
+
+    /// <param name="File">All of it, checked and waiting to go in; null while only part of it is here.</param>
+    public sealed record KeptUpdate(UpdateInfo Update, string? File, bool Paused);
+
+    private static readonly string Dir = Path.Combine(Storage.LocalDir, "update");
+    private static readonly string PartFile = Path.Combine(Dir, ExeName + ".part");
+    private static readonly string KeptFile = Path.Combine(Dir, "update.json");
+    private static readonly string DoneFile = Path.Combine(Dir, "updated.json");
+    private static string? _staging; // a finished build from source
+
+    /// <summary>What's on this PC of an update, also from before Yesify was last closed.</summary>
+    public static KeptUpdate? Kept { get; private set; } = Read<KeptUpdate>(KeptFile);
+
+    /// <summary>It can go in place of the running copy.</summary>
+    public static bool IsReady => _staging != null || Kept?.File is { } f && File.Exists(f);
+
+    /// <summary>Something more urgent needs the connection (a song that's loading): the download waits for it.</summary>
+    public static Func<bool>? GiveWay { get; set; }
+
+    private static T? Read<T>(string file) where T : class
+    {
+        try { return File.Exists(file) ? JsonSerializer.Deserialize<T>(File.ReadAllText(file)) : null; }
+        catch { return null; }
+    }
+
+    private static void Keep(KeptUpdate? kept)
+    {
+        Kept = kept;
+        try
+        {
+            if (kept == null) { File.Delete(KeptFile); return; }
+            Directory.CreateDirectory(Dir);
+            File.WriteAllText(KeptFile, JsonSerializer.Serialize(kept));
+        }
+        catch (Exception e) { Log.Warn("update", "couldn't keep track of the update: " + e.Message); }
+    }
+
+    /// <summary>For the next start: a paused download doesn't go on by itself.</summary>
+    public static void SetPaused(bool paused)
+    {
+        if (Kept is { File: null } k && k.Paused != paused) Keep(k with { Paused = paused });
+    }
+
+    /// <summary>How much of it is here, 0..1.</summary>
+    public static double? PartThere(UpdateInfo update) => update.SizeBytes > 0 ? Math.Min(1, (double)LengthOf(PartFile) / update.SizeBytes) : null;
+
+    /// <summary>Throws away what there is of an update.</summary>
+    public static void Discard()
+    {
+        if (Kept?.File is { } f) TryDelete(f);
+        TryDelete(PartFile);
+        Keep(null);
+    }
+
+    // ---------------------------------------------------------------- getting it
 
     /// <summary>
-    /// Gets the update in place next to the running copy and starts it (it waits for this one to exit).
-    /// Afterwards the caller only has to quit. Throws with a readable message when anything fails; the
-    /// running copy is then left as it was.
+    /// Gets an update onto this PC, checked and ready to go in; the running copy isn't touched. Cancelling is how it's
+    /// paused: called again, it carries on from what's there. Throws with a readable message when it can't be done.
     /// </summary>
-    public static async Task InstallAsync(UpdateInfo update, IProgress<UpdateProgress> progress, CancellationToken ct)
+    public static async Task PrepareAsync(UpdateInfo update, IProgress<UpdateProgress> progress, CancellationToken ct)
     {
-        string launch;
-        if (update.Kind == UpdateKind.Release) launch = await InstallReleaseAsync(update, progress, ct);
-        else launch = await InstallSourceAsync(update, progress, ct);
+        if (update.Kind != UpdateKind.Release) { await BuildSourceAsync(update, progress, ct); return; }
+        if (Kept is not { } kept || kept.Update.PublishedAt != update.PublishedAt || kept.Update.Sha256 != update.Sha256) Discard();
+        else if (IsReady) return;
 
-        progress.Report(new("Restarting Yesify", null, "Back in a moment", false));
-        var start = new ProcessStartInfo(launch)
+        var exe = Path.GetFullPath(Environment.ProcessPath ?? throw new IOException(L.T("Couldn't find Yesify.exe.")));
+        if (!Simulate) CheckRoom(Path.GetDirectoryName(exe)!, update.SizeBytes);
+        Keep(new(update, null, false));
+        Directory.CreateDirectory(Dir);
+        await DownloadAsync(update.DownloadUrl!, PartFile, update.SizeBytes, progress, ct);
+
+        progress.Report(new("Checking", 1, "Comparing it with GitHub's checksum", false));
+        if (update.Sha256 != null && await Task.Run(() => HashFile(PartFile), ct) != update.Sha256)
         {
-            UseShellExecute = false,
-            WorkingDirectory = Path.GetDirectoryName(launch)!,
-        };
+            Discard();
+            throw new IOException(L.T("The download didn't match GitHub's checksum, so it was thrown away."));
+        }
+        // On the same drive as Yesify.exe, so that putting it in is only a rename.
+        var ready = string.Equals(Path.GetPathRoot(exe), Path.GetPathRoot(Path.GetFullPath(Dir)), StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine(Dir, ExeName) : exe + ".update";
+        await Task.Run(() => File.Move(PartFile, ready, overwrite: true), CancellationToken.None);
+        Keep(new(update, ready, false));
+    }
+
+    /// <summary>Better to say so now than after the whole download.</summary>
+    private static void CheckRoom(string dir, long size)
+    {
+        try
+        {
+            var probe = Path.Combine(dir, ".yesify-" + Guid.NewGuid().ToString("N"));
+            File.WriteAllBytes(probe, []);
+            File.Delete(probe);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException)
+        {
+            throw new IOException(L.F($"Yesify can't change files in {dir}. Move Yesify.exe to a folder you own, like Documents, and try again."));
+        }
+        long free;
+        var drive = Path.GetPathRoot(Path.GetFullPath(Dir))!;
+        try { free = new DriveInfo(drive).AvailableFreeSpace; } catch { return; }
+        if (free < size - LengthOf(PartFile) + 50_000_000) throw new IOException(L.F($"There isn't enough room on {drive} The update needs {FormatMb(size)}."));
+    }
+
+    // ---------------------------------------------------------------- putting it in
+
+    /// <summary>
+    /// Puts the update in place of the running copy; returns what to start. Only for when Yesify is on its way out: a
+    /// single-file exe reads parts of itself as it goes, and from here on those are another version's.
+    /// </summary>
+    public static string PutIn()
+    {
+        var exe = Environment.ProcessPath ?? throw new IOException(L.T("Couldn't find Yesify.exe."));
+        if (Simulate) { Discard(); return exe; }
+        if (_staging is { } staging)
+        {
+            CopyOver(staging, AppContext.BaseDirectory);
+            TryDeleteDir(staging);
+            _staging = null;
+            return Path.Combine(AppContext.BaseDirectory, ExeName);
+        }
+        if (Kept is not { File: { } ready, Update: var update }) return exe;
+        try { File.WriteAllText(DoneFile, JsonSerializer.Serialize(update)); } catch { /* only for "what's new" */ }
+        var old = exe + "." + DateTime.UtcNow.Ticks + OldSuffix;
+        try
+        {
+            File.Move(exe, old);
+            try { File.Move(ready, exe); }
+            catch { File.Move(old, exe); throw; }
+        }
+        catch { TryDelete(DoneFile); throw; }
+        Keep(null);
+        return exe;
+    }
+
+    /// <summary>
+    /// At the start: puts in an update that's ready but didn't go in when Yesify last closed (the PC was switched off,
+    /// say). Returns what to start instead of this copy, or null.
+    /// </summary>
+    public static string? PutInAtStart()
+    {
+        try
+        {
+            if (!IsSingleFile || Simulate || Kept is not { File: { } ready, Update: var update } || Environment.ProcessPath is not { } exe) return null;
+            // Not over a copy that's newer by now, and only the very file that was checked.
+            if (!File.Exists(ready) || update.PublishedAt.UtcDateTime <= File.GetLastWriteTimeUtc(exe) || update.Sha256 != null && HashFile(ready) != update.Sha256)
+            {
+                Discard();
+                return null;
+            }
+            return PutIn();
+        }
+        catch (Exception e)
+        {
+            Log.Error("update", "couldn't put the update in", e);
+            return null;
+        }
+    }
+
+    /// <summary>Starts the new copy; it waits for this one to be gone.</summary>
+    public static void Start(string exe, IEnumerable<string> args)
+    {
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! };
         start.ArgumentList.Add("--updated");
         start.ArgumentList.Add(Environment.ProcessId.ToString());
+        foreach (var a in args) start.ArgumentList.Add(a);
         Process.Start(start)?.Dispose();
     }
 
-    private static async Task<string> InstallReleaseAsync(UpdateInfo update, IProgress<UpdateProgress> progress, CancellationToken ct)
+    /// <summary>The update that has just gone in; only the first time it's asked for.</summary>
+    public static UpdateInfo? TakeUpdated()
     {
-        var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Couldn't find Yesify.exe.");
-        var dir = Path.GetDirectoryName(exe)!;
-        var download = Simulate ? Path.Combine(Path.GetTempPath(), "yesify-simulated-update.download") : Path.Combine(dir, ExeName + ".download");
-        try
-        {
-            var sha = await DownloadAsync(update.DownloadUrl!, download, update.SizeBytes, progress, ct);
-            progress.Report(new("Verifying", null, "Checking the download against GitHub", false));
-            if (update.Sha256 != null && sha != update.Sha256)
-                throw new IOException("The download didn't match GitHub's checksum. Nothing was changed.");
-            ct.ThrowIfCancellationRequested();
-
-            progress.Report(new("Installing", null, "Swapping in the new Yesify.exe", false));
-            if (Simulate) { await Task.Delay(1200, ct); return exe; } // the download is thrown away; same exe restarts
-            var old = exe + "." + DateTime.UtcNow.Ticks + OldSuffix;
-            File.Move(exe, old);
-            try { File.Move(download, exe); }
-            catch { File.Move(old, exe); throw; }
-            return exe;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            throw new IOException($"Yesify can't write to {dir}. Move Yesify.exe to a folder you own (like Documents) and try again.");
-        }
-        finally
-        {
-            TryDelete(download);
-        }
+        var update = Read<UpdateInfo>(DoneFile);
+        TryDelete(DoneFile);
+        return update;
     }
 
-    private static async Task<string> InstallSourceAsync(UpdateInfo update, IProgress<UpdateProgress> progress, CancellationToken ct)
+    // ---------------------------------------------------------------- building from source
+
+    private static async Task BuildSourceAsync(UpdateInfo update, IProgress<UpdateProgress> progress, CancellationToken ct)
     {
-        var dir = SourceDir() ?? throw new IOException("Couldn't find the source folder this copy was built from.");
+        var dir = SourceDir() ?? throw new IOException(L.T("Couldn't find the source folder this copy was built from."));
         if (update.Kind == UpdateKind.SourceGit)
         {
             progress.Report(new("Getting the latest code", null, $"git pull ({update.Branch})", true));
             try { await RunAsync("git", ["-C", dir, "pull", "--ff-only"], ct); }
-            catch (System.ComponentModel.Win32Exception) { throw new IOException("Git isn't installed, so this copy can't pull the latest code."); }
+            catch (System.ComponentModel.Win32Exception) { throw new IOException(L.T("Git isn't installed, so this copy can't pull the latest code.")); }
         }
         else
         {
@@ -298,13 +440,9 @@ public static class Updater
         {
             await RunAsync("dotnet", ["build", Path.Combine(dir, "Yesify.csproj"), "-c", "Release", "-o", staging, "-nologo", "-v", "q"], ct);
         }
-        catch (System.ComponentModel.Win32Exception) { throw new IOException("The .NET SDK isn't installed, so the new code can't be built."); }
+        catch (System.ComponentModel.Win32Exception) { throw new IOException(L.T("The .NET SDK isn't installed, so the new code can't be built.")); }
 
-        progress.Report(new("Installing", null, "Swapping in the new build", false));
-        var target = AppContext.BaseDirectory;
-        await Task.Run(() => CopyOver(staging, target));
-        TryDeleteDir(staging);
-        return Path.Combine(target, ExeName);
+        _staging = staging;
     }
 
     /// <summary>Copies a build over the running one: files in use are renamed out of the way first.</summary>
@@ -372,46 +510,97 @@ public static class Updater
 
     // ---------------------------------------------------------------- helpers
 
-    /// <summary>Downloads to a file with progress; returns its SHA-256 (lower-case hex).</summary>
-    private static async Task<string> DownloadAsync(string url, string path, long expected, IProgress<UpdateProgress> progress, CancellationToken ct)
+    /// <summary>No answer, or one that stopped partway: worth another try, unlike a full disk.</summary>
+    private sealed class LostConnection(Exception inner) : IOException("The connection was lost.", inner);
+
+    private static long LengthOf(string path) => new FileInfo(path) is { Exists: true } f ? f.Length : 0;
+
+    /// <summary>Downloads the rest of a file, however often the connection goes.</summary>
+    private static async Task DownloadAsync(string url, string path, long expected, IProgress<UpdateProgress> progress, CancellationToken ct)
     {
-        progress.Report(new("Downloading", expected > 0 ? 0 : null, "Starting", true));
-        using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
-        response.EnsureSuccessStatusCode();
-        var total = response.Content.Headers.ContentLength ?? expected;
-        await using var source = await response.Content.ReadAsStreamAsync(ct);
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        long done = 0;
-        await using (var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true))
+        for (var tries = 0; ;)
         {
-            var buffer = new byte[1 << 16];
-            var clock = Stopwatch.StartNew();
-            var lastReport = -1000L;
-            int read;
-            while ((read = await source.ReadAsync(buffer, ct)) > 0)
+            var had = LengthOf(path);
+            try
             {
-                await file.WriteAsync(buffer.AsMemory(0, read), ct);
-                hash.AppendData(buffer, 0, read);
-                done += read;
-                if (clock.ElapsedMilliseconds - lastReport >= 120)
-                {
-                    lastReport = clock.ElapsedMilliseconds;
-                    var speed = done / Math.Max(0.25, clock.Elapsed.TotalSeconds);
-                    var detail = total > 0
-                        ? $"{FormatMb(done)} of {FormatMb(total)}  ·  {FormatMb((long)speed)}/s"
-                        : $"{FormatMb(done)}  ·  {FormatMb((long)speed)}/s";
-                    progress.Report(new("Downloading", total > 0 ? (double)done / total : null, detail, true));
-                }
+                await DownloadRestAsync(url, path, had, expected, progress, ct);
+                return;
+            }
+            catch (LostConnection e) when (!ct.IsCancellationRequested)
+            {
+                var now = LengthOf(path);
+                tries = now > had ? 1 : tries + 1;
+                if (tries == 1) Log.Warn("update", "the download was interrupted: " + e.InnerException?.Message);
+                progress.Report(new("Waiting", expected > 0 ? (double)now / expected : null, "No connection. It carries on by itself", true));
+                // Right away when Windows says the network is back.
+                var back = new TaskCompletionSource();
+                void OnChange(object? _, NetworkAvailabilityEventArgs a) { if (a.IsAvailable) back.TrySetResult(); }
+                NetworkChange.NetworkAvailabilityChanged += OnChange;
+                try { await Task.WhenAny(Task.Delay(TimeSpan.FromSeconds(Math.Min(30, 1 << Math.Min(tries, 5))), ct), back.Task); }
+                finally { NetworkChange.NetworkAvailabilityChanged -= OnChange; }
+                ct.ThrowIfCancellationRequested();
             }
         }
-        if (total > 0 && done != total) throw new IOException("The download was cut short. Check your connection and try again.");
-        progress.Report(new("Downloading", 1, total > 0 ? $"{FormatMb(done)} of {FormatMb(total)}" : FormatMb(done), true));
-        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
 
+    private static async Task DownloadRestAsync(string url, string path, long had, long expected, IProgress<UpdateProgress> progress, CancellationToken ct)
+    {
+        if (expected > 0 && had == expected) return;
+        if (expected > 0 && had > expected) { File.Delete(path); had = 0; }
+        progress.Report(new("Downloading", expected > 0 ? (double)had / expected : null, "Connecting", true));
+
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        async Task<T> Net<T>(Func<Task<T>> call)
+        {
+            stall.CancelAfter(TimeSpan.FromSeconds(25));
+            try { return await call(); }
+            catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or IOException or OperationCanceledException) { throw new LostConnection(e); }
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.AcceptEncoding.ParseAdd("identity");
+        if (had > 0) request.Headers.Range = new RangeHeaderValue(had, null);
+        using var response = await Net(() => Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token));
+        if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable) File.Delete(path); // not a part of this file
+        if ((int)response.StatusCode is 408 or 416 or 429 or >= 500) throw new LostConnection(new HttpRequestException($"the server answered {(int)response.StatusCode}"));
+        response.EnsureSuccessStatusCode();
+
+        var goesOn = response.StatusCode == HttpStatusCode.PartialContent;
+        long done = goesOn ? had : 0, total = expected > 0 ? expected : done + (response.Content.Headers.ContentLength ?? 0);
+        await using var source = await Net(() => response.Content.ReadAsStreamAsync(stall.Token));
+        await using (var file = new FileStream(path, goesOn ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 16, useAsync: true))
+        {
+            var buffer = new byte[1 << 17];
+            var clock = Stopwatch.StartNew();
+            var marks = new Queue<(long Ms, long Bytes)>([(0, done)]); // the last few seconds, for the speed
+            var said = -1000L;
+            while (true)
+            {
+                for (var i = 0; i < 40 && GiveWay?.Invoke() == true; i++) await Task.Delay(200, ct);
+                var read = await Net(() => source.ReadAsync(buffer, stall.Token).AsTask());
+                if (read == 0) break;
+                await file.WriteAsync(buffer.AsMemory(0, read), ct);
+                done += read;
+                var ms = clock.ElapsedMilliseconds;
+                if (ms - said < 150) continue;
+                said = ms;
+                marks.Enqueue((ms, done));
+                while (marks.Count > 2 && ms - marks.Peek().Ms > 5000) marks.Dequeue();
+                var speed = (done - marks.Peek().Bytes) * 1000.0 / Math.Max(1, ms - marks.Peek().Ms);
+                var detail = total > 0 ? L.F($"{FormatMb(done)} of {FormatMb(total)}") : FormatMb(done);
+                if (ms > 800 && speed > 1000) detail += $"  ·  {FormatMb((long)speed)}/s" + (total > 0 ? "  ·  " + Left((total - done) / speed) : "");
+                progress.Report(new("Downloading", total > 0 ? (double)done / total : null, detail, true));
+            }
+        }
+        if (done < total) throw new LostConnection(new IOException("it stopped early"));
+    }
+
+    private static string Left(double seconds) =>
+        seconds < 60 ? L.F($"{Math.Max(1, (int)Math.Ceiling(seconds))} s left") : L.F($"{(int)Math.Ceiling(seconds / 60)} min left");
+
     public static string FormatMb(long bytes) => bytes >= 1024 * 1024 * 10
-        ? $"{bytes / (1024.0 * 1024):0} MB"
-        : $"{bytes / (1024.0 * 1024):0.0} MB";
+        ? L.F($"{bytes / (1024.0 * 1024):0} MB")
+        : L.F($"{bytes / (1024.0 * 1024):0.0} MB");
 
     private static string HashFile(string path)
     {

@@ -29,7 +29,7 @@ public sealed class TrayIcon : IDisposable
     public const int WM_EXIT_REQUEST = WM_APP + 3; // sent by `Yesify.exe --exit` (the launcher, before updating)
     private const int WM_HOTKEY = 0x0312;
     private const int WM_CONTEXTMENU = 0x007B;
-    private const int NIN_SELECT = 0x0400, NIN_KEYSELECT = 0x0401;
+    private const int NIN_SELECT = 0x0400, NIN_KEYSELECT = 0x0401, NIN_BALLOONUSERCLICK = 0x0405;
 
     private const int NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIM_SETVERSION = 4;
     private const int NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4, NIF_INFO = 0x10, NIF_SHOWTIP = 0x80;
@@ -53,6 +53,32 @@ public sealed class TrayIcon : IDisposable
     public event Action? NextRequested;
     public event Action? PreviousRequested;
     public event Action? ExitRequested;
+
+    /// <summary>A shortcut that works everywhere was pressed (its id, see Services/Shortcuts.cs).</summary>
+    public event Action<string>? HotkeyPressed;
+
+    private const int FirstHotkey = 100;
+    private readonly List<string> _hotkeys = [];
+
+    /// <summary>
+    /// Asks Windows for these keys, whichever app is in front, instead of the ones before. Says for each
+    /// whether it was given (another app may have it).
+    /// </summary>
+    public IReadOnlyList<(string Id, Services.Chord Keys, bool Works)> SetHotkeys(IReadOnlyList<(string Id, Services.Chord Keys)> wanted)
+    {
+        for (var i = 0; i < _hotkeys.Count; i++) UnregisterHotKey(_host.Handle, FirstHotkey + i);
+        _hotkeys.Clear();
+        var got = new List<(string, Services.Chord, bool)>();
+        foreach (var (id, keys) in wanted)
+        {
+            // Holding the keys down repeats only what's meant to (the volume, jumping in the song).
+            var repeats = id is "louder" or "quieter" or "forward" or "back";
+            var works = RegisterHotKey(_host.Handle, FirstHotkey + _hotkeys.Count, (uint)keys.Modifiers | (repeats ? 0 : 0x4000u), (uint)System.Windows.Input.KeyInterop.VirtualKeyFromKey(keys.Key));
+            _hotkeys.Add(id);
+            got.Add((id, keys, works));
+        }
+        return got;
+    }
 
     /// <summary>Lets the menu say "Pause" or "Play".</summary>
     public Func<bool>? IsPlaying { get; set; }
@@ -124,7 +150,7 @@ public sealed class TrayIcon : IDisposable
             // so only react to the high-level ones to avoid doing everything twice.
             switch (lParam.ToInt32() & 0xFFFF)
             {
-                case NIN_SELECT or NIN_KEYSELECT: ShowRequested?.Invoke(); break;
+                case NIN_SELECT or NIN_KEYSELECT or NIN_BALLOONUSERCLICK: ShowRequested?.Invoke(); break;
                 case WM_CONTEXTMENU: ShowMenu(); break;
             }
             handled = true;
@@ -136,6 +162,7 @@ public sealed class TrayIcon : IDisposable
                 case HotkeyPlayPause: PlayPauseRequested?.Invoke(); break;
                 case HotkeyNext: NextRequested?.Invoke(); break;
                 case HotkeyPrev: PreviousRequested?.Invoke(); break;
+                case var n when n >= FirstHotkey && n - FirstHotkey < _hotkeys.Count: HotkeyPressed?.Invoke(_hotkeys[n - FirstHotkey]); break;
             }
             handled = true;
         }
@@ -159,14 +186,14 @@ public sealed class TrayIcon : IDisposable
     private void ShowMenu()
     {
         var menu = CreatePopupMenu();
-        AppendMenu(menu, 0, CmdShow, "Show Yesify");
-        AppendMenu(menu, 0, CmdMini, "Miniplayer");
+        AppendMenu(menu, 0, CmdShow, L.T("Show Yesify"));
+        AppendMenu(menu, 0, CmdMini, L.T("Miniplayer"));
         AppendMenu(menu, 0x800, 0, null); // separator
-        AppendMenu(menu, 0, CmdPlayPause, IsPlaying?.Invoke() == true ? "Pause" : "Play");
-        AppendMenu(menu, 0, CmdNext, "Next");
-        AppendMenu(menu, 0, CmdPrev, "Previous");
+        AppendMenu(menu, 0, CmdPlayPause, IsPlaying?.Invoke() == true ? L.T("Pause") : L.T("Play"));
+        AppendMenu(menu, 0, CmdNext, L.T("Next"));
+        AppendMenu(menu, 0, CmdPrev, L.T("Previous"));
         AppendMenu(menu, 0x800, 0, null);
-        AppendMenu(menu, 0, CmdExit, "Exit");
+        AppendMenu(menu, 0, CmdExit, L.T("Exit"));
         SetMenuDefaultItem(menu, CmdShow, 0);
 
         GetCursorPos(out var pt);
@@ -196,6 +223,7 @@ public sealed class TrayIcon : IDisposable
         UnregisterHotKey(_host.Handle, HotkeyPlayPause);
         UnregisterHotKey(_host.Handle, HotkeyNext);
         UnregisterHotKey(_host.Handle, HotkeyPrev);
+        SetHotkeys([]);
         if (_icon != IntPtr.Zero) DestroyIcon(_icon);
         _host.Dispose();
     }

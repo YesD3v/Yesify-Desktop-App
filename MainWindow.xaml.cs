@@ -37,15 +37,16 @@ public partial class MainWindow : Window, IFrostSource
         _vm = vm;
         DataContext = vm;
         InitializeComponent();
+        Theme.KeepDark(Cinema); // these sit on the cover's colors
+        Theme.KeepDark(IdleScreen);
+        PutWhereItWas();
 
         // The header is the song list's first row, so it scrolls away with the songs (the list stays virtualized).
         TrackList.ItemsSource = new CompositeCollection
         {
             new HeaderMarker(),
             new TopSectionsMarker(),
-            new CollectionContainer { Collection = vm.Tracks },
-            new SearchMoreMarker(), // hidden outside Search
-            new CollectionContainer { Collection = vm.SearchOnline },
+            new CollectionContainer { Collection = vm.ShownSongs },
             new SectionsMarker(),
         };
 
@@ -56,7 +57,12 @@ public partial class MainWindow : Window, IFrostSource
         System.ComponentModel.DependencyPropertyDescriptor.FromProperty(Border.BackgroundProperty, typeof(Border))
             .AddValueChanged(CinemaCover, (_, _) => CrossfadeCinemaCover());
 
-        StateChanged += (_, _) => { UpdateMaximizedState(); RepaintAll(); UpdateBackdropMotion(); UpdateHomeWave(); _lyrics.Refresh(); _cinemaLyrics.Refresh(); };
+        StateChanged += (_, _) =>
+        {
+            UpdateMaximizedState(); RepaintAll(); UpdateBackdropMotion(); UpdateHomeWave(); _lyrics.Refresh(); _cinemaLyrics.Refresh();
+            // Back from the taskbar: the button that minimized it no longer looks hovered (the pointer is elsewhere now).
+            if (WindowState != WindowState.Minimized) Dispatcher.BeginInvoke(Mouse.Synchronize, DispatcherPriority.Input);
+        };
         HalftoneWave.Source = vm.ReadSpectrum;
         Activated += (_, _) => RepaintAll();
         InitIdle();
@@ -67,14 +73,15 @@ public partial class MainWindow : Window, IFrostSource
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnSystemWake;
         Vm.PropertyChanged += OnVmPropertyChanged;
         Vm.HomeSections.CollectionChanged += OnHomeSectionsChanged;
-        Vm.Tracks.CollectionChanged += OnSongCountChanged;
-        Vm.SearchOnline.CollectionChanged += OnSongCountChanged;
+        Vm.ShownSongs.CollectionChanged += OnSongCountChanged;
         // Library: a header, rows of tiles cut to the page width, then matching songs (virtualized).
         LibraryList.ItemsSource = new CompositeCollection
         {
             new LibraryHeaderMarker(),
             new CollectionContainer { Collection = _libraryRows },
             new LibrarySongsMarker(),
+            new CollectionContainer { Collection = Vm.LibrarySongs },
+            new LibraryEndMarker(),
         };
         Vm.LibraryItems.CollectionChanged += OnLibraryItemsChanged;
         LibraryList.SizeChanged += (_, _) => RebuildLibraryRows(force: false);
@@ -87,6 +94,15 @@ public partial class MainWindow : Window, IFrostSource
         UpdateRightPanel();
         UpdateSidebarWidth();
         _ = UpdateBackdropAsync();
+        InitNotices();
+        InitOverlays();
+        InitSongs();
+        InitLibraryDrag();
+        InitExplore();
+        Vm.LyricsLookChanged += ApplyLyricsLook;
+        Vm.WindowAction += OnWindowAction;
+        ApplyLyricsLook();
+        UpdateCinemaPlace(animate: false);
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -126,10 +142,11 @@ public partial class MainWindow : Window, IFrostSource
         Vm.PropertyChanged -= OnVmPropertyChanged;
         UnhookUpdate();
         Vm.HomeSections.CollectionChanged -= OnHomeSectionsChanged;
-        Vm.Tracks.CollectionChanged -= OnSongCountChanged;
-        Vm.SearchOnline.CollectionChanged -= OnSongCountChanged;
+        Vm.ShownSongs.CollectionChanged -= OnSongCountChanged;
         Vm.LibraryItems.CollectionChanged -= OnLibraryItemsChanged;
         Vm.BackdropSettingsChanged -= ApplyBackdropSettings;
+        Vm.LyricsLookChanged -= ApplyLyricsLook;
+        Vm.WindowAction -= OnWindowAction;
         Theme.Changed -= OnThemeChanged;
         Microsoft.Win32.SystemEvents.SessionSwitch -= OnSystemWake;
         Microsoft.Win32.SystemEvents.PowerModeChanged -= OnSystemWake;
@@ -155,6 +172,15 @@ public partial class MainWindow : Window, IFrostSource
             case nameof(MainViewModel.IsCinema):
                 UpdateCinema();
                 break;
+            case nameof(MainViewModel.CurrentNotice):
+                ShowNotice();
+                break;
+            case nameof(MainViewModel.IsSettingsOpen):
+            case nameof(MainViewModel.IsSearchOpen):
+            case nameof(MainViewModel.IsUpdateScreenOpen):
+            case nameof(MainViewModel.IsReviewOpen):
+                UpdateOverlays();
+                break;
             case nameof(MainViewModel.IsMuted):
                 UpdateTaskbarButtons();
                 break;
@@ -175,7 +201,9 @@ public partial class MainWindow : Window, IFrostSource
                 break;
             case nameof(MainViewModel.IsLyricsLoading):
                 UpdateLyricsLoading();
-                if (!Vm.IsLyricsLoading) RevealCinemaLyrics();
+                UpdateCinemaPlace(animate: true);
+                if (Vm.IsLyricsLoading) HideCinemaLyrics();
+                else RevealCinemaLyrics();
                 break;
             case nameof(MainViewModel.BackdropImageUrl):
                 _ = UpdateBackdropAsync();
@@ -186,8 +214,16 @@ public partial class MainWindow : Window, IFrostSource
             case nameof(MainViewModel.ShowPageSkeleton):
                 UpdateSkeleton();
                 break;
+            case nameof(MainViewModel.PageKey):
+                StartAtTop();
+                break;
+            case nameof(MainViewModel.ShowTrackList):
+                UpdatePageShade();
+                if (!Vm.ShowTrackList) UpdateSticky(null);
+                break;
             case nameof(MainViewModel.CurrentView):
             case nameof(MainViewModel.ViewTitle):
+                UpdatePageShade();
                 // A page behind the skeleton makes its entrance when it's revealed instead.
                 if (!Vm.ShowPageSkeleton && !_revealing) EaseInView();
                 break;
@@ -212,7 +248,7 @@ public partial class MainWindow : Window, IFrostSource
             PageSkeleton.Visibility = Visibility.Visible;
             // Starts faint and settles in fast: instant to the eye, and a page that turns out to be ready a
             // frame later (cached) doesn't flash a full skeleton.
-            PageSkeleton.BeginAnimation(OpacityProperty, new DoubleAnimation(0.3, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            PageSkeleton.BeginAnimation(OpacityProperty, new DoubleAnimation(0.3, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = Motion.Ease });
             _skeletonClock.Restart();
             return;
         }
@@ -230,7 +266,7 @@ public partial class MainWindow : Window, IFrostSource
             if (wait > 0) await Task.Delay(wait);
             _revealing = false;
             if (Vm.ShowPageSkeleton) return; // another page started loading meanwhile
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var ease = Motion.Ease;
             // While it fades and rises, the page is drawn once into a bitmap and that is moved, instead of
             // every tile and cover being redrawn each frame.
             TrackList.CacheMode = new BitmapCache { EnableClearType = false, RenderAtScale = VisualTreeHelper.GetDpi(this).DpiScaleX };
@@ -259,7 +295,7 @@ public partial class MainWindow : Window, IFrostSource
     /// <summary>A new page (Home, Library, a playlist) fades and rises into place instead of snapping.</summary>
     private void EaseInView()
     {
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var ease = Motion.Ease;
         MainContent.BeginAnimation(OpacityProperty, new DoubleAnimation(0.35, 1, TimeSpan.FromMilliseconds(200)));
         if (MainContent.RenderTransform is TranslateTransform { IsFrozen: false } move)
             move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
@@ -277,7 +313,7 @@ public partial class MainWindow : Window, IFrostSource
     /// </summary>
     private void UpdateVirtualization()
     {
-        var virtualize = Vm.Tracks.Count + Vm.SearchOnline.Count > 40;
+        var virtualize = Vm.ShownSongs.Count > 40;
         if (virtualize == _virtualizing) return;
         _virtualizing = virtualize;
         VirtualizingPanel.SetIsVirtualizing(TrackList, virtualize);
@@ -287,7 +323,7 @@ public partial class MainWindow : Window, IFrostSource
     private void OnHomeSectionsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
     {
         if (e.Action != System.Collections.Specialized.NotifyCollectionChangedAction.Reset || !Vm.IsHomeView || !IsVisible) return;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var ease = Motion.Ease;
         HomeSectionsList.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(420)) { EasingFunction = ease });
         if (HomeSectionsList.RenderTransform is not TranslateTransform { IsFrozen: false } move)
             HomeSectionsList.RenderTransform = move = new TranslateTransform();
@@ -319,8 +355,15 @@ public partial class MainWindow : Window, IFrostSource
         _washCover = backdrop.Image;
         UpdateWash();
         _coverTint = (backdrop.A, backdrop.B, backdrop.C);
+        Vm.SetCoverColors(backdrop.Main ?? Color.FromRgb(0xD6, 0xD6, 0xD2), Theme.Mix(backdrop.B, Colors.Black, 0.55));
+        RecolorNotice();
         if (Vm.BackdropMode != "color") AnimateTint(backdrop.A, backdrop.B, backdrop.C, duration);
+        UpdateDynamicColor(duration);
     }
+
+    /// <summary>Covers that follow the background (Settings, Covers, Dynamic Color) get its color.</summary>
+    private void UpdateDynamicColor(Duration duration) =>
+        DynamicTint.Set(Theme.IsHalftone ? Theme.Accent : Vm.BackdropMode == "color" ? Vm.BackdropColorA : _coverTint.A, duration);
 
     private (Color A, Color B, Color C) _coverTint = (CoverColors.Fallback.A, CoverColors.Fallback.B, CoverColors.Fallback.B);
 
@@ -339,11 +382,14 @@ public partial class MainWindow : Window, IFrostSource
     {
         var d = new Duration(TimeSpan.FromMilliseconds(450));
         var custom = Vm.BackdropMode == "color";
+        // Cinema and the sleep screen are dark in the light theme too.
+        var light = Theme.IsLight && !Vm.IsCinema && !Vm.IsAsleep;
         BackImages.BeginAnimation(OpacityProperty, new DoubleAnimation(custom ? 0 : 1, d));
         TintLayer.BeginAnimation(OpacityProperty, new DoubleAnimation(custom ? 1 : Vm.BackdropTint / 100, d));
         var bright = Vm.BackdropBrightness;
-        DimLayer.BeginAnimation(OpacityProperty, new DoubleAnimation(Math.Clamp((100 - bright) / 50, 0, 1), d));
-        DarkLayer.BeginAnimation(OpacityProperty, new DoubleAnimation(bright < 50 ? (50 - bright) / 50 * 0.65 : 0, d));
+        DimLayer.BeginAnimation(OpacityProperty, new DoubleAnimation(light ? 0 : Math.Clamp((100 - bright) / 50, 0, 1), d));
+        DarkLayer.BeginAnimation(OpacityProperty, new DoubleAnimation(!light && bright < 50 ? (50 - bright) / 50 * 0.65 : 0, d));
+        LightLayer.BeginAnimation(OpacityProperty, new DoubleAnimation(light ? Math.Clamp(0.6 + (bright - 50) / 50 * 0.3, 0.3, 0.9) : 0, d));
         if (custom)
         {
             var a = Vm.BackdropColorA;
@@ -352,19 +398,20 @@ public partial class MainWindow : Window, IFrostSource
             AnimateTint(a, b, mid, d);
         }
         else AnimateTint(_coverTint.A, _coverTint.B, _coverTint.C, d);
+        UpdateDynamicColor(d);
         UpdateBackdropMotion();
     }
 
     // ---------------------------------------------------------------- the look (Settings, Appearance)
 
-    private static readonly Brush FrameBrush = MakeFrameBrush();
+    private static readonly Brush FrameBrush = MakeFrameBrush(Color.FromRgb(0x05, 0x06, 0x05)), PaperBrush = MakeFrameBrush(Color.FromRgb(0xEA, 0xEB, 0xE7));
     private ImageSource? _washCover;
     private bool _washOnA;
-    private (ImageSource? Cover, Color Accent) _washShown;
+    private (ImageSource? Cover, Color Accent, bool Light) _washShown;
 
-    private static Brush MakeFrameBrush()
+    private static Brush MakeFrameBrush(Color color)
     {
-        var b = new SolidColorBrush(Color.FromRgb(0x05, 0x06, 0x05));
+        var b = new SolidColorBrush(color);
         b.Freeze();
         return b;
     }
@@ -379,13 +426,15 @@ public partial class MainWindow : Window, IFrostSource
     private void ApplyLook()
     {
         // (Cinema, the sleep screen and the update screen take the frame away: they show HalftoneBack's wash.)
-        Root.Background = Theme.IsHalftone ? FrameBrush : null;
+        Root.Background = Theme.IsHalftone ? Theme.IsLight ? PaperBrush : FrameBrush : null;
         Wash.Visibility = HalftoneBack.Visibility = Theme.IsHalftone ? Visibility.Visible : Visibility.Collapsed;
         // Nothing of the glass backdrop shows under Halftone's: don't have it drawn.
         foreach (var layer in new UIElement[] { BackImages, TintLayer, DimLayer, DarkLayer })
             layer.Visibility = Theme.IsHalftone ? Visibility.Collapsed : Visibility.Visible;
         UpdateWash();
-        UpdateBackdropMotion();
+        ApplyBackdropSettings();
+        UpdatePageShade();
+        RecolorNotice();
         _lyrics.Repaint();
         _cinemaLyrics.Repaint();
     }
@@ -398,15 +447,21 @@ public partial class MainWindow : Window, IFrostSource
             WashA.Background = WashB.Background = BackWashA.Background = BackWashB.Background = null;
             return;
         }
-        if (_washShown == (_washCover, Theme.Accent) && (WashA.Background ?? WashB.Background) != null) return;
-        _washShown = (_washCover, Theme.Accent);
+        if (_washShown == (_washCover, Theme.Accent, Theme.IsLight) && (WashA.Background ?? WashB.Background) != null) return;
+        _washShown = (_washCover, Theme.Accent, Theme.IsLight);
         var (show, hide) = _washOnA ? (WashB, WashA) : (WashA, WashB);
         _washOnA = !_washOnA;
-        var brush = new ImageBrush(CoverColors.Wash(_washCover, Theme.Accent)) { Stretch = Stretch.Fill };
-        RenderOptions.SetBitmapScalingMode(brush, BitmapScalingMode.HighQuality);
-        brush.Freeze();
+        Brush Wash(Color accent, bool light)
+        {
+            var brush = new ImageBrush(CoverColors.Wash(_washCover, accent, light)) { Stretch = Stretch.Fill };
+            RenderOptions.SetBitmapScalingMode(brush, BitmapScalingMode.HighQuality);
+            brush.Freeze();
+            return brush;
+        }
         var (showBack, hideBack) = show == WashA ? (BackWashA, BackWashB) : (BackWashB, BackWashA);
-        show.Background = showBack.Background = brush;
+        show.Background = Wash(Theme.Accent, Theme.IsLight);
+        // The one behind everything is seen in cinema and on the sleep screen, which stay dark.
+        showBack.Background = Theme.IsLight ? Wash(Theme.DarkAccent, false) : show.Background;
         var duration = SongFade;
         foreach (var el in new[] { show, showBack }) el.BeginAnimation(OpacityProperty, new DoubleAnimation(1, duration));
         foreach (var el in new[] { hide, hideBack }) el.BeginAnimation(OpacityProperty, new DoubleAnimation(0, duration));
@@ -546,7 +601,7 @@ public partial class MainWindow : Window, IFrostSource
         void Run()
         {
             if (Vm.IsRightPanelOpen != open) return;
-            slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(open ? 36 : 0, open ? 0 : 36, d) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(open ? 36 : 0, open ? 0 : 36, d) { EasingFunction = Motion.Ease });
             RightPanel.BeginAnimation(OpacityProperty, new DoubleAnimation(open ? 0 : 1, open ? 1 : 0, d));
             BeginAnimation(RightPanelOpenWidthProperty, grow);
         }
@@ -560,7 +615,7 @@ public partial class MainWindow : Window, IFrostSource
     {
         if (!Vm.IsRightPanelOpen || RightPanel.Visibility != Visibility.Visible) return;
         FrameworkElement pane = Vm.ShowLyrics ? LyricsPane : QueueScroller;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var ease = Motion.Ease;
         if (pane.RenderTransform is not TranslateTransform { IsFrozen: false } rise)
             pane.RenderTransform = rise = new TranslateTransform();
         pane.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.Zero));
@@ -605,7 +660,7 @@ public partial class MainWindow : Window, IFrostSource
             {
                 if (Vm.IsLyricsLoading || !_sideLyricsHidden) return;
                 _sideLyricsHidden = false;
-                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                var ease = Motion.Ease;
                 var d = TimeSpan.FromMilliseconds(480);
                 foreach (var el in new FrameworkElement[] { LyricsScroller, LyricsStatusText })
                 {
@@ -626,45 +681,83 @@ public partial class MainWindow : Window, IFrostSource
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
         var typing = Keyboard.FocusedElement is TextBox;
-        if (e.Key == Key.Escape && Vm.IsCinema && !Vm.IsSettingsOpen && !Vm.IsEditingPlaylist)
+        if (key == Key.Escape && CancelLibraryDrag())
         {
-            if (_fullscreen) SetFullscreen(false);
-            else Vm.IsCinema = false;
+            e.Handled = true;
+            return;
+        }
+        if (Vm.IsRecordingShortcut)
+        {
+            // Settings, Shortcuts: whatever is pressed becomes the shortcut.
+            Vm.TakeKeys(key, Keyboard.Modifiers);
             e.Handled = true;
         }
-        else if (e.Key == Key.F11 && Vm.IsCinema)
+        else if (key == Key.Escape && (Vm.IsSettingsOpen || Vm.IsSearchOpen || Vm.IsUpdateScreenOpen || Vm.IsEditingPlaylist || Vm.IsReviewOpen))
         {
-            SetFullscreen(!_fullscreen);
-            e.Handled = true;
-        }
-        else if (e.Key == Key.Escape && (Vm.IsSettingsOpen || Vm.IsEditingPlaylist))
-        {
+            Vm.CloseReviewCommand.Execute(null);
             Vm.CloseSettingsCommand.Execute(null);
+            Vm.CloseSearchCommand.Execute(null);
+            Vm.DismissUpdateCommand.Execute(null);
             Vm.CancelEditPlaylistCommand.Execute(null);
             e.Handled = true;
         }
-        else if (e.Key == Key.Space && !typing)
+        else if (key == Key.Escape && Vm.IsCinema)
         {
-            Vm.TogglePlayCommand.Execute(null);
+            if (CinemaLookPanel.IsHitTestVisible) ShowCinemaLook(false);
+            else if (_fullscreen) SetFullscreen(false);
+            else Vm.IsCinema = false;
             e.Handled = true;
         }
-        else if (e.Key == Key.Right && Keyboard.Modifiers == ModifierKeys.Control && !typing)
-        {
-            Vm.NextCommand.Execute(null);
-            e.Handled = true;
-        }
-        else if (e.Key == Key.Left && Keyboard.Modifiers == ModifierKeys.Control && !typing)
-        {
-            Vm.PreviousCommand.Execute(null);
-            e.Handled = true;
-        }
-        else if (e.Key == Key.Enter && !typing && TrackList.SelectedItem is Track t)
+        else if (Vm.RunShortcut(new Services.Chord(Keyboard.Modifiers, key), typing)) e.Handled = true;
+        else if (key == Key.Enter && !typing && TrackList.SelectedItem is Track t)
         {
             Vm.PlayFromCommand.Execute(t);
             e.Handled = true;
         }
         base.OnPreviewKeyDown(e);
+    }
+
+    /// <summary>A shortcut for something only this window can do.</summary>
+    private void OnWindowAction(string what)
+    {
+        if (what == "fullscreen") SetFullscreen(!_fullscreen);
+    }
+
+    // ---------------------------------------------------------------- where the window was
+
+    /// <summary>The window opens as it was left, if that place still exists (a screen may have been unplugged).</summary>
+    private void PutWhereItWas()
+    {
+        if (Vm.WindowPlace is not { } last) return;
+        var screens = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+        Width = Math.Clamp(last.At.Width, MinWidth, Math.Max(MinWidth, screens.Width));
+        Height = Math.Clamp(last.At.Height, MinHeight, Math.Max(MinHeight, screens.Height));
+        // Enough of its top edge to take hold of.
+        var grip = Rect.Intersect(screens, new Rect(last.At.X, last.At.Y, Width, 46));
+        if (!grip.IsEmpty && grip.Width >= 160 && grip.Height >= 30)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = last.At.X;
+            Top = last.At.Y;
+        }
+        if (last.Maximized) WindowState = WindowState.Maximized;
+    }
+
+    /// <summary>Where it is now, for the next one.</summary>
+    internal void RememberPlace()
+    {
+        // (Full screen is for the moment: what's remembered is the window it came from.)
+        var maximized = _fullscreen ? _wasMaximized : WindowState == WindowState.Maximized;
+        var at = _fullscreen ? _windowedBounds : WindowState == WindowState.Normal ? new Rect(Left, Top, ActualWidth, ActualHeight) : RestoreBounds;
+        Vm.SaveWindowPlace(at, maximized);
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        RememberPlace();
+        base.OnClosing(e);
     }
 
     // ---------------------------------------------------------------- text boxes in dialogs
@@ -676,21 +769,14 @@ public partial class MainWindow : Window, IFrostSource
             Dispatcher.BeginInvoke(() => { Keyboard.Focus(box); box.SelectAll(); }, System.Windows.Threading.DispatcherPriority.Input);
     }
 
-    /// <summary>Search box: cursor in, at the end of what's there (never select, or the next key replaces it).</summary>
-    private void SearchBox_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
-    {
-        if (e.NewValue is true && sender is TextBox box)
-            Dispatcher.BeginInvoke(() => { Keyboard.Focus(box); box.CaretIndex = box.Text.Length; }, System.Windows.Threading.DispatcherPriority.Input);
-    }
-
     private void EditorBackdrop_MouseDown(object sender, MouseButtonEventArgs e) => Vm.CancelEditPlaylistCommand.Execute(null);
 
     private void EditorCover_Click(object sender, MouseButtonEventArgs e)
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "Choose a cover image",
-            Filter = "Images|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp|All files|*.*",
+            Title = L.T("Choose a cover image"),
+            Filter = L.T("Pictures") + "|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp|" + L.T("All files") + "|*.*",
         };
         if (dialog.ShowDialog(this) == true) Vm.SetPickedCover(dialog.FileName);
     }
@@ -699,7 +785,7 @@ public partial class MainWindow : Window, IFrostSource
 
     private void TrackRow_DoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (sender is ListBoxItem { DataContext: Track t }) Vm.PlayFromCommand.Execute(t);
+        if (sender is ListBoxItem { DataContext: Track t } && e.ChangedButton == MouseButton.Left) Vm.DoubleClickSong(t);
     }
 
     // ---------------------------------------------------------------- menus
@@ -725,7 +811,7 @@ public partial class MainWindow : Window, IFrostSource
         });
 
         var menu = new MenuItem { Header = header };
-        menu.Items.Add(Entry("New Playlist…", songs => Vm.BeginNewPlaylist(songs)));
+        menu.Items.Add(Entry(L.T("New Playlist…"), songs => Vm.BeginNewPlaylist(songs)));
         var targets = Vm.UserPlaylists.Where(p => p != Vm.CurrentUserPlaylist).ToList();
         var imported = Vm.ImportedPlaylists.Where(p => p.Id != Vm.CurrentCollection?.Id).ToList();
         if (targets.Count + imported.Count > 0) menu.Items.Add(new Separator());
@@ -740,17 +826,23 @@ public partial class MainWindow : Window, IFrostSource
     /// </summary>
     private void AddSongItems(ItemCollection items, Track track)
     {
-        items.Add(Item("Play Next", () => Vm.PlayNextCommand.Execute(track)));
-        items.Add(Item("Add to Queue", () => Vm.AddToQueueCommand.Execute(track)));
+        items.Add(Item(L.T("Play Next"), () => Vm.PlayNextCommand.Execute(track)));
+        items.Add(Item(L.T("Add to Queue"), () => Vm.AddToQueueCommand.Execute(track)));
         items.Add(new Separator());
-        items.Add(Item(Vm.IsLiked(track) ? "Remove from Liked Songs" : "Add to Liked Songs", () => Vm.ToggleLikeCommand.Execute(track)));
-        items.Add(AddToPlaylistMenu("Add to Playlist", () => [track]));
+        items.Add(Item(Vm.IsLiked(track) ? L.T("Remove from Liked Songs") : L.T("Add to Liked Songs"), () => Vm.ToggleLikeCommand.Execute(track)));
+        items.Add(AddToPlaylistMenu(L.T("Add to Playlist"), () => [track]));
+        if (!track.IsLocal)
+            items.Add(Vm.IsDownloaded(track) ? Item(L.T("Remove Download"), () => Vm.RemoveDownloads([track]))
+                : Vm.IsDownloading(track) ? Vm.DownloadsPaused ? Item(L.T("Resume Download"), Vm.ResumeDownloads) : Item(L.T("Cancel Download"), () => Vm.CancelDownloads([track]))
+                : Item(L.T("Download"), () => Vm.Download([track])));
         items.Add(new Separator());
-        items.Add(Item("Start Radio", () => Vm.StartRadioCommand.Execute(track)));
-        items.Add(Item("Go to Artist", () => Vm.GoToArtistCommand.Execute(track), track.Artist.Length > 0));
-        items.Add(Item("Go to Album", () => Vm.GoToAlbumCommand.Execute(track), MainViewModel.HasAlbum(track)));
+        items.Add(Item(L.T("Start Radio"), () => Vm.StartRadioCommand.Execute(track)));
+        items.Add(Item(L.T("Go to Artist"), () => Vm.GoToArtistCommand.Execute(track), track.Artist.Length > 0));
+        items.Add(Item(L.T("Go to Album"), () => Vm.GoToAlbumCommand.Execute(track), MainViewModel.HasAlbum(track)));
+        if (MainViewModel.LinkOf(track) is { } link) items.Add(Item(L.T("Copy Link"), () => Vm.CopyLink(link)));
+        if (MainViewModel.CanReview([track])) items.Add(Item(L.T("Wrong Song?…"), () => _ = Vm.FindAnotherAsync(track)));
         items.Add(new Separator());
-        items.Add(Item(Vm.IsNotInterested(track) ? "Not Interested (already)" : "Not Interested", () => Vm.NotInterested(track), !Vm.IsNotInterested(track)));
+        items.Add(NotInterestedMenu(() => Vm.NotChoices(track), track.Artist));
     }
 
     // Artist and album names in song rows and the player bar open their pages.
@@ -771,12 +863,17 @@ public partial class MainWindow : Window, IFrostSource
         Vm.GoToAlbumCommand.Execute(t);
     }
 
-    // The mouse's back button goes back, like a browser.
+    // The mouse's back and forward buttons, like a browser.
     protected override void OnMouseUp(MouseButtonEventArgs e)
     {
         if (e.ChangedButton == MouseButton.XButton1 && Vm.CanGoBack)
         {
             Vm.GoBackCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.ChangedButton == MouseButton.XButton2 && Vm.CanGoForward)
+        {
+            Vm.GoForwardCommand.Execute(null);
             e.Handled = true;
         }
         base.OnMouseUp(e);
@@ -793,14 +890,15 @@ public partial class MainWindow : Window, IFrostSource
             if (await tracks() is { Count: > 0 } songs) act(songs);
         });
 
-        items.Add(Entry("Play", songs => Vm.PlayTracks(songs, shuffled: false)));
-        items.Add(Entry("Shuffle Play", songs => Vm.PlayTracks(songs, shuffled: true)));
+        items.Add(Entry(L.T("Play"), songs => Vm.PlayTracks(songs, shuffled: false)));
+        items.Add(Entry(L.T("Shuffle Play"), songs => Vm.PlayTracks(songs, shuffled: true)));
         items.Add(new Separator());
-        items.Add(Entry("Play Next", songs => Vm.QueueAll(songs, shuffled: false, name, next: true)));
-        items.Add(Entry("Add to Queue", songs => Vm.QueueAll(songs, shuffled: false, name)));
-        items.Add(Entry("Add to Queue, Shuffled", songs => Vm.QueueAll(songs, shuffled: true, name)));
+        items.Add(Entry(L.T("Play Next"), songs => Vm.QueueAll(songs, shuffled: false, name, next: true)));
+        items.Add(Entry(L.T("Add to Queue"), songs => Vm.QueueAll(songs, shuffled: false, name)));
+        items.Add(Entry(L.T("Add to Queue, Shuffled"), songs => Vm.QueueAll(songs, shuffled: true, name)));
         items.Add(new Separator());
-        items.Add(AddToPlaylistMenu("Add to Playlist", tracks));
+        items.Add(AddToPlaylistMenu(L.T("Add to Playlist"), tracks));
+        items.Add(Entry(L.T("Download"), songs => Vm.Download(songs, name)));
     }
 
     // Right-clicking a song selects it; the menu acts on the selection.
@@ -812,13 +910,7 @@ public partial class MainWindow : Window, IFrostSource
             return;
         }
         menu.Items.Clear();
-        menu.Items.Add(Item("Play", () => Vm.PlayFromCommand.Execute(track)));
-        AddSongItems(menu.Items, track);
-        if (Vm.CurrentUserPlaylist != null)
-        {
-            menu.Items.Add(new Separator());
-            menu.Items.Add(Item("Remove from this Playlist", () => Vm.RemoveFromCurrentPlaylist(track)));
-        }
+        FillTrackMenu(menu.Items, track, inList: true);
     }
 
     /// <summary>Home tiles: a song gets the song menu; a mix, album or artist gets the collection menu.</summary>
@@ -830,39 +922,41 @@ public partial class MainWindow : Window, IFrostSource
             return;
         }
         menu.Items.Clear();
+        FillTileMenu(menu.Items, item);
+        e.Handled = menu.Items.Count == 0;
+    }
+
+    private void FillTileMenu(ItemCollection items, HomeItem item)
+    {
         if (item.Kind == HomeItemKind.Track)
         {
-            if (item.Tracks == null || item.Index >= item.Tracks.Count)
-            {
-                e.Handled = true;
-                return;
-            }
-            menu.Items.Add(Item("Play", () => Vm.OpenHomeItemCommand.Execute(item)));
-            AddSongItems(menu.Items, item.Tracks[item.Index]);
+            if (item.Tracks == null || item.Index >= item.Tracks.Count) return;
+            items.Add(Item(L.T("Play"), () => Vm.OpenHomeItemCommand.Execute(item)));
+            AddSongItems(items, item.Tracks[item.Index]);
             return;
         }
-        menu.Items.Add(Item("Open", () => Vm.OpenHomeItemCommand.Execute(item)));
-        if (item.Kind == HomeItemKind.MusicCategory) return;
-        menu.Items.Add(new Separator());
-        // Fetched at most once per menu, however many entries are clicked.
-        Task<List<Track>?>? loading = null;
-        AddCollectionItems(menu.Items, item.Title, () => loading ??= Vm.HomeItemTracksAsync(item));
-        if (item.Kind == HomeItemKind.MusicArtist && item.Id is { } artistId)
+        items.Add(Item(L.T("Open"), () => Vm.OpenHomeItemCommand.Execute(item)));
+        if (item.Kind != HomeItemKind.MusicCategory)
         {
-            menu.Items.Add(new Separator());
-            menu.Items.Add(Item("Start Artist Mix", () => _ = Vm.StartArtistRadioAsync(artistId, item.Title)));
+            items.Add(new Separator());
+            // Fetched at most once per menu, however many entries are clicked.
+            Task<List<Track>?>? loading = null;
+            AddCollectionItems(items, item.Title, () => loading ??= Vm.HomeItemTracksAsync(item));
+            if (item.Kind == HomeItemKind.MusicArtist && item.Id is { } artistId)
+            {
+                items.Add(new Separator());
+                items.Add(Item(L.T("Start Artist Mix"), () => _ = Vm.StartArtistRadioAsync(artistId, item.Title)));
+            }
+            if (item.Kind is HomeItemKind.MusicAlbum or HomeItemKind.MusicPlaylist or HomeItemKind.NamedAlbum)
+            {
+                items.Add(new Separator());
+                items.Add(Item(Vm.IsSaved(item) ? L.T("In Your Library") : L.T("Add to Library"), () => _ = Vm.SaveHomeItemAsync(item), !Vm.IsSaved(item)));
+            }
+            if (MainViewModel.LinkOf(item) is { } link) items.Add(Item(L.T("Copy Link"), () => Vm.CopyLink(link)));
         }
-        if (item.Kind is HomeItemKind.MusicAlbum or HomeItemKind.MusicPlaylist)
-        {
-            menu.Items.Add(new Separator());
-            menu.Items.Add(Item(Vm.IsSaved(item) ? "In Your Library" : "Add to Library", () => Vm.SaveMusicItem(item), !Vm.IsSaved(item)));
-        }
-        // Only on Home: the picks are what it learns from.
-        if (Vm.IsHomeView)
-        {
-            menu.Items.Add(new Separator());
-            menu.Items.Add(Item("Not Interested", () => Vm.NotInterested(item)));
-        }
+        if (Vm.NotChoices(item).Count == 0) return; // (a mood: there's nothing about it to turn down)
+        items.Add(new Separator());
+        items.Add(NotInterestedMenu(() => Vm.NotChoices(item), item.Kind is HomeItemKind.Artist or HomeItemKind.MusicArtist ? item.Title : item.By));
     }
 
     /// <summary>Queue panel rows (Up next and Recently played).</summary>
@@ -874,13 +968,21 @@ public partial class MainWindow : Window, IFrostSource
             return;
         }
         menu.Items.Clear();
-        menu.Items.Add(Item("Play", () => Vm.PlayQueueItemCommand.Execute(item)));
+        menu.Items.Add(Item(L.T("Play"), () => Vm.PlayQueueItemCommand.Execute(item)));
         AddSongItems(menu.Items, item.Track);
-        if (item.Source == QueueSource.Queued)
+        if (item.Source is QueueSource.Queued or QueueSource.Context)
         {
             menu.Items.Add(new Separator());
-            menu.Items.Add(Item("Remove from Queue", () => Vm.RemoveQueueItemCommand.Execute(item)));
+            menu.Items.Add(Item(L.T("Remove from Queue"), () => TakeFromQueue(item)));
         }
+    }
+
+    /// <summary>Songs under Library's tiles (its search, Offline).</summary>
+    private void LibrarySong_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: Track track, ContextMenu: { } menu }) return;
+        menu.Items.Clear();
+        FillTrackMenu(menu.Items, track, inList: false);
     }
 
     /// <summary>The playing song, in the player bar and at the top of the queue.</summary>
@@ -900,48 +1002,73 @@ public partial class MainWindow : Window, IFrostSource
     {
         var menu = new ContextMenu { PlacementTarget = (UIElement)sender, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
         var all = Vm.ShownTracks.ToList();
-        menu.Items.Add(Item("Play Next", () => Vm.QueueView(shuffled: false, next: true), all.Count > 0));
-        menu.Items.Add(Item("Add to Queue", () => Vm.QueueView(shuffled: false), all.Count > 0));
-        menu.Items.Add(Item("Add to Queue, Shuffled", () => Vm.QueueView(shuffled: true), all.Count > 0));
-        menu.Items.Add(new Separator());
-        menu.Items.Add(AddToPlaylistMenu("Add All to Playlist", () => all));
-        menu.Items.Add(Item("Copy to New Playlist…", Vm.CopyViewToNewPlaylist, all.Count > 0));
-        if (Vm.ViewAllSongsId != null)
+        if (Vm.ViewIsArtist)
         {
-            // An artist: everything they've released, not just the top songs on the page.
+            // An artist: everything they've released, however much of it is on the page yet.
             Task<List<Track>?>? loading = null;
-            menu.Items.Add(new Separator());
             AddCollectionItems(menu.Items, Vm.ViewTitle, () => loading ??= Vm.ViewAllSongsAsync());
-            foreach (var mi in menu.Items.OfType<MenuItem>().Skip(menu.Items.OfType<MenuItem>().Count() - 6))
-                if (mi.Header is string h) mi.Header = h switch
-                {
-                    "Play" => "Play All Their Songs",
-                    "Shuffle Play" => "Shuffle All Their Songs",
-                    "Play Next" => "Play All Their Songs Next",
-                    "Add to Queue" => "Add All Their Songs to Queue",
-                    "Add to Queue, Shuffled" => "Add All Their Songs to Queue, Shuffled",
-                    "Add to Playlist" => "Add All Their Songs to Playlist",
-                    _ => h,
-                };
+            AddDownloadItems(menu.Items, all);
+            if (Vm.ViewLink is { } artistLink) menu.Items.Add(Item(L.T("Copy Link"), () => Vm.CopyLink(artistLink)));
+            menu.Items.Add(new Separator());
+            var artist = new HomeItem { Kind = HomeItemKind.MusicArtist, Title = Vm.ViewTitle };
+            menu.Items.Add(NotInterestedMenu(() => Vm.NotChoices(artist), artist.Title));
+            menu.IsOpen = true;
+            return;
         }
+        menu.Items.Add(Item(L.T("Play Next"), () => Vm.QueueView(shuffled: false, next: true), all.Count > 0));
+        menu.Items.Add(Item(L.T("Add to Queue"), () => Vm.QueueView(shuffled: false), all.Count > 0));
+        menu.Items.Add(Item(L.T("Add to Queue, Shuffled"), () => Vm.QueueView(shuffled: true), all.Count > 0));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(AddToPlaylistMenu(L.T("Add All to Playlist"), () => all));
+        menu.Items.Add(Item(L.T("Copy to New Playlist…"), Vm.CopyViewToNewPlaylist, all.Count > 0));
+        if (Vm.ViewLink is { } viewLink) menu.Items.Add(Item(L.T("Copy Link"), () => Vm.CopyLink(viewLink)));
+        if (MainViewModel.CanReview(all)) menu.Items.Add(Item(L.T("Check for Wrong Songs"), () => _ = Vm.CheckMatchesAsync(Vm.ViewTitle, all, quietly: false)));
+        AddDownloadItems(menu.Items, all);
         if (Vm.CurrentUserPlaylist is { } p)
         {
             menu.Items.Add(new Separator());
-            menu.Items.Add(Item("Edit Details…", () => Vm.BeginEditPlaylist(p)));
-            menu.Items.Add(Item("Delete Playlist", () => ConfirmDelete(p)));
+            menu.Items.Add(Item(L.T("Edit Details…"), () => Vm.BeginEditPlaylist(p)));
+            menu.Items.Add(ConfirmButton.Entry(L.T("Delete Playlist"), L.T("Sure? It can't be undone"), () => Vm.DeletePlaylist(p)));
         }
         else if (Vm.CurrentCollection is { } imported)
         {
             menu.Items.Add(new Separator());
-            menu.Items.Add(Item("Edit…", () => _ = Vm.EditImportedAsync(imported)));
+            menu.Items.Add(Item(L.T("Edit…"), () => _ = Vm.EditImportedAsync(imported)));
+            if (Vm.ViewIsAlbum && all.Count > 0)
+            {
+                var album = new HomeItem { Kind = HomeItemKind.MusicAlbum, Title = Vm.ViewTitle, Artist = all[0].PrimaryArtist };
+                menu.Items.Add(new Separator());
+                menu.Items.Add(NotInterestedMenu(() => Vm.NotChoices(album), album.By));
+            }
         }
         menu.IsOpen = true;
     }
 
-    private void ConfirmDelete(UserPlaylist p)
+    /// <summary>The arrow next to Play all: download everything here, pause, go on, or (all there already) remove it.</summary>
+    private void HeaderDownload_Click(object sender, RoutedEventArgs e)
     {
-        var answer = MessageBox.Show(this, $"Delete “{p.Name}”? This can't be undone.", "Delete Playlist", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
-        if (answer == MessageBoxResult.Yes) Vm.DeletePlaylist(p);
+        switch (Vm.ViewDownloadState)
+        {
+            case DownloadState.Busy: Vm.PauseDownloads(); break;
+            case DownloadState.Paused: Vm.ResumeDownloads(); break;
+            case DownloadState.All: Vm.RemoveDownloads(Vm.ShownTracks); break; // (the button has asked already)
+            default: _ = Vm.DownloadViewAsync(); break;
+        }
+    }
+
+    /// <summary>For songs some of which are downloaded, or on their way: remove those, or call them off.</summary>
+    private void AddDownloadItems(ItemCollection items, IReadOnlyList<Track> tracks)
+    {
+        var kept = tracks.Where(Vm.IsDownloaded).ToList();
+        var coming = tracks.Where(Vm.IsDownloading).ToList();
+        if (kept.Count + coming.Count == 0) return;
+        items.Add(new Separator());
+        if (coming.Count > 0)
+        {
+            items.Add(Vm.DownloadsPaused ? Item(L.T("Resume Download"), Vm.ResumeDownloads) : Item(L.T("Pause Download"), Vm.PauseDownloads));
+            items.Add(Item(L.T("Cancel Download"), () => Vm.CancelDownloads(coming)));
+        }
+        if (kept.Count > 0) items.Add(ConfirmButton.Entry(kept.Count == 1 ? L.T("Remove 1 Download") : L.F($"Remove {kept.Count:N0} Downloads"), L.T("Sure? Click again to remove"), () => Vm.RemoveDownloads(kept)));
     }
 
     // ---------------------------------------------------------------- library tiles
@@ -960,35 +1087,37 @@ public partial class MainWindow : Window, IFrostSource
     {
         if (sender is not FrameworkElement { DataContext: LibraryItem item, ContextMenu: { } menu }) return;
         menu.Items.Clear();
-        menu.Items.Add(Item(Vm.IsPinned(item) ? "Unpin" : "Pin to Top", () => Vm.TogglePin(item)));
+        menu.Items.Add(Item(Vm.IsPinned(item) ? L.T("Unpin") : L.T("Pin to Top"), () => Vm.TogglePin(item)));
         menu.Items.Add(new Separator());
         // Fetched at most once per menu, however many entries are clicked.
         Task<List<Track>?>? loading = null;
         void AddCollection()
         {
-            menu.Items.Add(Item("Open", () => Vm.OpenLibraryItemCommand.Execute(item)));
+            menu.Items.Add(Item(L.T("Open"), () => Vm.OpenLibraryItemCommand.Execute(item)));
             menu.Items.Add(new Separator());
             AddCollectionItems(menu.Items, item.Title, () => loading ??= Vm.LibraryItemTracksAsync(item));
+            AddDownloadItems(menu.Items, Vm.KnownTracks(item));
         }
         switch (item.Kind)
         {
-            case LibraryItemKind.Liked:
+            case LibraryItemKind.Liked or LibraryItemKind.Downloads:
                 AddCollection();
                 break;
             case LibraryItemKind.UserPlaylist when Vm.UserPlaylists.FirstOrDefault(p => p.Id == item.Id) is { } p:
                 AddCollection();
                 menu.Items.Add(new Separator());
-                menu.Items.Add(Item("Edit Details…", () => Vm.BeginEditPlaylist(p)));
-                menu.Items.Add(Item("Delete Playlist", () => ConfirmDelete(p)));
+                menu.Items.Add(Item(L.T("Edit Details…"), () => Vm.BeginEditPlaylist(p)));
+                menu.Items.Add(ConfirmButton.Entry(L.T("Delete Playlist"), L.T("Sure? It can't be undone"), () => Vm.DeletePlaylist(p)));
                 break;
             case LibraryItemKind.Saved when item.Saved != null:
                 AddCollection();
                 menu.Items.Add(new Separator());
-                menu.Items.Add(Item("Edit…", () => _ = Vm.EditImportedAsync(item.Saved)));
-                menu.Items.Add(Item("Remove from Library", () => Vm.RemoveSavedCommand.Execute(item.Saved)));
+                menu.Items.Add(Item(L.T("Edit…"), () => _ = Vm.EditImportedAsync(item.Saved)));
+                if (MainViewModel.LinkOf(item.Saved) is { } savedLink) menu.Items.Add(Item(L.T("Copy Link"), () => Vm.CopyLink(savedLink)));
+                menu.Items.Add(Item(L.T("Remove from Library"), () => Vm.RemoveSavedCommand.Execute(item.Saved)));
                 break;
             case LibraryItemKind.Album:
-                menu.Items.Add(Item("Open Album", () => Vm.OpenLibraryItemCommand.Execute(item)));
+                menu.Items.Add(Item(L.T("Open Album"), () => Vm.OpenLibraryItemCommand.Execute(item)));
                 break;
             default:
                 e.Handled = true; // New / Import: nothing to manage
@@ -1172,7 +1301,7 @@ public partial class MainWindow : Window, IFrostSource
         {
             if (i == _dragFrom) continue;
             var shift = i > _dragFrom && i <= target ? -_rowHeight : i < _dragFrom && i >= target ? _rowHeight : 0;
-            var anim = new DoubleAnimation(shift, new Duration(TimeSpan.FromMilliseconds(160))) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            var anim = new DoubleAnimation(shift, new Duration(TimeSpan.FromMilliseconds(160))) { EasingFunction = Motion.Ease };
             ((TranslateTransform)_dragRows[i].RenderTransform).BeginAnimation(TranslateTransform.YProperty, anim);
         }
     }
@@ -1195,7 +1324,7 @@ public partial class MainWindow : Window, IFrostSource
         if (from >= 0 && from < _dragRows.Count &&
             _dragRows[from].RenderTransform is TransformGroup { Children: [ScaleTransform scale, TranslateTransform move] })
         {
-            var settle = new DoubleAnimation((to - from) * _rowHeight, new Duration(TimeSpan.FromMilliseconds(140))) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            var settle = new DoubleAnimation((to - from) * _rowHeight, new Duration(TimeSpan.FromMilliseconds(140))) { EasingFunction = Motion.Ease };
             settle.Completed += (_, _) =>
             {
                 ResetRows();
@@ -1275,18 +1404,20 @@ public partial class MainWindow : Window, IFrostSource
     private void UpdateCinema()
     {
         var on = Vm.IsCinema;
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var ease = Motion.Ease;
         var d = new Duration(TimeSpan.FromMilliseconds(on ? 420 : 300));
         if (Cinema.RenderTransform is not ScaleTransform { IsFrozen: false } zoom)
             Cinema.RenderTransform = zoom = new ScaleTransform(1, 1);
         Cinema.RenderTransformOrigin = new Point(0.5, 0.5);
 
-        UpdateBackdropMotion();
+        ApplyBackdropSettings();
         if (on) WakeFromIdle(); // opened some other way (a hotkey) while asleep
         ShowCinemaChrome(true); // buttons start visible, then fade once the mouse rests
         if (!on) SetFullscreen(false);
+        if (!on) ShowCinemaLook(false);
         if (on)
         {
+            Dispatcher.BeginInvoke(() => UpdateCinemaPlace(animate: false), DispatcherPriority.Loaded);
             Cinema.Visibility = Visibility.Visible;
             Cinema.IsHitTestVisible = true;
             Root.IsHitTestVisible = false;
@@ -1321,7 +1452,7 @@ public partial class MainWindow : Window, IFrostSource
     /// <summary>The dots on Home stop once they're scrolled out of sight.</summary>
     private void UpdateHomeWave()
     {
-        Wave.IsActive = HomeScroller.VerticalOffset < HomeHero.Height && WindowState != WindowState.Minimized;
+        Wave.IsActive = HomeScroller.VerticalOffset < HomeHero.Height && WindowState != WindowState.Minimized && !_shadeShown;
         IdleDots.IsActive = WindowState != WindowState.Minimized;
     }
 
@@ -1346,13 +1477,13 @@ public partial class MainWindow : Window, IFrostSource
     }
 
     /// <summary>
-    /// A new song in cinema: its title slides in, and the old song's lyrics step aside. The new lyrics are
+    /// A new song in cinema: its title slides in. Its lyrics (see <see cref="HideCinemaLyrics"/>) are
     /// built out of sight and rise into view once they're all there (see <see cref="RevealCinemaLyrics"/>),
     /// instead of popping in a few lines at a time.
     /// </summary>
     private void CinemaSongChanged()
     {
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var ease = Motion.Ease;
         var d = TimeSpan.FromMilliseconds(420);
         CinemaSongTitle.BeginAnimation(OpacityProperty, new DoubleAnimation(0.2, 1, d) { EasingFunction = ease });
         if (CinemaSongTitle.RenderTransform is TranslateTransform { IsFrozen: false } slide)
@@ -1362,10 +1493,13 @@ public partial class MainWindow : Window, IFrostSource
             CinemaSongTitle.RenderTransform = slide = new TranslateTransform();
             slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(16, 0, d) { EasingFunction = ease });
         }
+    }
 
-        if (Vm.Lyrics.Count > 0 && !Vm.IsLyricsLoading) return; // the same song again (Repeat One): its lyrics stay
+    /// <summary>The old song's lyrics step aside (not for the same song again: its lyrics stay).</summary>
+    private void HideCinemaLyrics()
+    {
         _cinemaLyricsHidden = true;
-        CinemaLyricsPane.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(140)));
+        CinemaLyricsPane.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(Vm.IsCinema ? 140 : 0)));
     }
 
     /// <summary>The new song's lyrics are built (and scrolled to the line being sung): they rise into view.</summary>
@@ -1377,7 +1511,7 @@ public partial class MainWindow : Window, IFrostSource
         {
             if (!_cinemaLyricsHidden || Vm.IsLyricsLoading) return;
             _cinemaLyricsHidden = false;
-            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var ease = Motion.Ease;
             var d = TimeSpan.FromMilliseconds(520);
             CinemaLyricsPane.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, d) { EasingFunction = ease });
             if (CinemaLyricsPane.RenderTransform is not TranslateTransform { IsFrozen: false } rise)
@@ -1402,15 +1536,15 @@ public partial class MainWindow : Window, IFrostSource
             b.Click += (_, _) => click();
             return b;
         }
-        _thumbPlay = Button('\uE768', "Play", () => Vm.TogglePlayCommand.Execute(null));
-        _thumbMute = Button('\uE767', "Mute", () => Vm.ToggleMuteCommand.Execute(null));
+        _thumbPlay = Button('\uE768', L.T("Play"), () => Vm.TogglePlayCommand.Execute(null));
+        _thumbMute = Button('\uE767', L.T("Mute"), () => Vm.ToggleMuteCommand.Execute(null));
         TaskbarItemInfo = new System.Windows.Shell.TaskbarItemInfo
         {
             ThumbButtonInfos =
             {
-                Button('\uE892', "Previous", () => Vm.PreviousCommand.Execute(null)),
+                Button('\uE892', L.T("Previous"), () => Vm.PreviousCommand.Execute(null)),
                 _thumbPlay,
-                Button('\uE893', "Next", () => Vm.NextCommand.Execute(null)),
+                Button('\uE893', L.T("Next"), () => Vm.NextCommand.Execute(null)),
                 _thumbMute,
             },
         };
@@ -1421,9 +1555,9 @@ public partial class MainWindow : Window, IFrostSource
     {
         if (_thumbPlay == null || _thumbMute == null) return;
         _thumbPlay.ImageSource = Yesify.Icon.ToImage(Vm.IsPlaying ? '\uE769' : '\uE768', Brushes.White);
-        _thumbPlay.Description = Vm.IsPlaying ? "Pause" : "Play";
+        _thumbPlay.Description = Vm.IsPlaying ? L.T("Pause") : L.T("Play");
         _thumbMute.ImageSource = Yesify.Icon.ToImage(Vm.IsMuted ? '\uE74F' : '\uE767', Brushes.White);
-        _thumbMute.Description = Vm.IsMuted ? "Unmute" : "Mute";
+        _thumbMute.Description = Vm.IsMuted ? L.T("Unmute") : L.T("Mute");
     }
 
     // ---------------------------------------------------------------- warm songs under the pointer
@@ -1437,8 +1571,18 @@ public partial class MainWindow : Window, IFrostSource
     /// </summary>
     private void TrackRow_MouseEnter(object sender, MouseEventArgs e)
     {
-        if (sender is not FrameworkElement { DataContext: Track track }) return;
+        if (sender is FrameworkElement { DataContext: Track track }) RestOn(track);
+    }
+
+    /// <summary>The pointer is on this song (null: it has left): after a moment its audio is looked up.</summary>
+    private void RestOn(Track? track)
+    {
         _warmCandidate = track;
+        if (track == null)
+        {
+            _warmTimer?.Stop();
+            return;
+        }
         _warmTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(280), DispatcherPriority.Background, (_, _) =>
         {
             _warmTimer!.Stop();
@@ -1450,7 +1594,7 @@ public partial class MainWindow : Window, IFrostSource
 
     private void TrackRow_MouseLeave(object sender, MouseEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: Track track } && ReferenceEquals(track, _warmCandidate)) _warmTimer?.Stop();
+        if (sender is FrameworkElement { DataContext: Track track } && ReferenceEquals(track, _warmCandidate)) RestOn(null);
     }
 
     // ---------------------------------------------------------------- cinema: buttons fade when the mouse rests
@@ -1504,7 +1648,7 @@ public partial class MainWindow : Window, IFrostSource
             if (_wasMaximized) WindowState = WindowState.Maximized;
         }
         CinemaFullButton.Content = on ? "\uE73F" : "\uE740";
-        CinemaFullButton.ToolTip = on ? "Exit full screen (Esc)" : "Full screen (F11)";
+        CinemaFullButton.ToolTip = on ? L.T("Exit full screen (Esc)") : L.T("Full screen (F11)");
         UpdateMaximizedState();
     }
 
@@ -1544,7 +1688,7 @@ public partial class MainWindow : Window, IFrostSource
         _cinemaIdle ??= new DispatcherTimer(TimeSpan.FromSeconds(2.5), DispatcherPriority.Background, (_, _) =>
         {
             _cinemaIdle!.Stop();
-            if (Vm.IsCinema && !CinemaChrome.IsMouseOver) ShowCinemaChrome(false);
+            if (Vm.IsCinema && !CinemaChrome.IsMouseOver && !CinemaLookPanel.IsHitTestVisible) ShowCinemaChrome(false);
         }, Dispatcher);
         _cinemaIdle.Stop();
         if (show && Vm.IsCinema) _cinemaIdle.Start();
@@ -1557,20 +1701,7 @@ public partial class MainWindow : Window, IFrostSource
         Cinema.Cursor = visible ? null : Cursors.None;
     }
 
-    private void Status_Click(object sender, MouseButtonEventArgs e) => Vm.StatusText = "";
-
-    // ---------------------------------------------------------------- settings
-
-    private void SettingsBackdrop_MouseDown(object sender, MouseButtonEventArgs e) => Vm.CloseSettingsCommand.Execute(null);
-
-    private void SettingsCard_MouseDown(object sender, MouseButtonEventArgs e) => e.Handled = true; // clicks inside don't close
-
-    /// <summary>Settings, About: the license, or the libraries' notices.</summary>
-    private void Legal_Click(object sender, RoutedEventArgs e)
-    {
-        try { Legal.Open((sender as FrameworkElement)?.Tag as string ?? "license"); }
-        catch (Exception ex) { Vm.StatusText = $"Couldn't open that: {ex.Message}"; }
-    }
+    private void SettingsCard_MouseDown(object sender, MouseButtonEventArgs e) => e.Handled = true; // clicks inside the playlist editor don't close it
 
     // ---------------------------------------------------------------- window chrome
 
@@ -1589,7 +1720,7 @@ public partial class MainWindow : Window, IFrostSource
         Backdrop.Margin = Root.Margin;
         Cinema.Margin = Root.Margin; // cinema's buttons sit where the normal title bar's do
         CinemaMaxButton.Content = max ? "" : ""; // restore / maximize
-        CinemaMaxButton.ToolTip = max ? "Restore" : "Maximize";
+        CinemaMaxButton.ToolTip = max ? L.T("Restore") : L.T("Maximize");
         MaxButton.Content = max ? "" : "";
     }
 }

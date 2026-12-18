@@ -54,7 +54,7 @@ public sealed partial class SpotifyArtistService
     private const string TrackArtistsFile = "spotify-track-artists.json";
     private static readonly TimeSpan MaxAge = TimeSpan.FromDays(4);
 
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private readonly HttpClient _http = Net.Client(20);
     private readonly SemaphoreSlim _gate = new(4);
     private readonly object _dataLock = new();
     private ConcurrentDictionary<string, ArtistPage>? _artistsData;

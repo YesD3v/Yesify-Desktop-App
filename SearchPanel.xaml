@@ -1,0 +1,152 @@
+<!-- SPDX-FileCopyrightText: 2026 YesD3v
+     SPDX-License-Identifier: GPL-3.0-only -->
+<!-- Search: a bar that swipes down over the blurred app, with the results under it. -->
+<UserControl x:Class="Yesify.SearchPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Yesify"
+             xmlns:vm="clr-namespace:Yesify.ViewModels">
+    <UserControl.Resources>
+        <!-- All / Songs / Artists...: an icon and a word -->
+        <Style x:Key="FilterChip" TargetType="local:NavItem" BasedOn="{StaticResource SettingsNav}">
+            <Setter Property="Command" Value="{Binding SetSearchFilterCommand}" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- the bar -->
+        <Border Height="54" CornerRadius="14" Background="{DynamicResource FloorBrush}" Opacity="0.7" />
+        <Border Height="54" CornerRadius="14" Background="{DynamicResource SettingsCardBrush}" BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="52" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="46" />
+                </Grid.ColumnDefinitions>
+                <local:Icon local:Icon.Busy="{Binding IsSearching}" Glyph="&#xE721;" FontSize="16" Foreground="{DynamicResource SubtleTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <TextBox x:Name="Box" Grid.Column="1" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource TextBrush}" CaretBrush="{DynamicResource AccentBrush}" SelectionBrush="{DynamicResource AccentBrush}"
+                         FontSize="16" FontWeight="SemiBold" VerticalContentAlignment="Center" Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}" PreviewKeyDown="Box_PreviewKeyDown" />
+                <TextBlock Grid.Column="1" Text="{local:T 'What do you want to listen to?'}" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource FaintTextBrush}" VerticalAlignment="Center" Margin="3,0,0,0" IsHitTestVisible="False"
+                           Visibility="{Binding SearchQuery, Converter={StaticResource InvNullToVis}}" />
+                <Button Grid.Column="3" Style="{StaticResource IconButton}" Content="&#xE8BB;" FontSize="10" Width="26" Height="26" Background="{DynamicResource RaisedBrush}" Command="{Binding ClearSearchCommand}" ToolTip="{local:T 'Clear'}"
+                        Visibility="{Binding SearchQuery, Converter={StaticResource NullToVis}}" Click="Clear_Click" />
+            </Grid>
+        </Border>
+
+        <!-- the results -->
+        <Border Grid.Row="1" Margin="0,8,0,0" CornerRadius="14" VerticalAlignment="Top" Height="{Binding ActualHeight, ElementName=Results}" Background="{DynamicResource FloorBrush}" Opacity="0.7" />
+        <Border x:Name="Results" Grid.Row="1" Margin="0,8,0,0" CornerRadius="14" VerticalAlignment="Top" Background="{DynamicResource SettingsCardBrush}" BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="1" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <local:HoverSlide Margin="10" MarkFill="{DynamicResource SelectedBrush}" HorizontalAlignment="Left">
+                    <StackPanel Orientation="Horizontal">
+                        <local:NavItem Style="{StaticResource FilterChip}" Glyph="&#xF0E2;" Content="{local:T 'All'}" CommandParameter="All" Tag="{Binding SearchFilter, Converter={StaticResource Equals}, ConverterParameter=All}" />
+                        <local:NavItem Style="{StaticResource FilterChip}" Glyph="&#xEC4F;" Content="{local:T 'Songs'}" CommandParameter="Songs" Tag="{Binding SearchFilter, Converter={StaticResource Equals}, ConverterParameter=Songs}" />
+                        <local:NavItem Style="{StaticResource FilterChip}" Glyph="&#xE77B;" Content="{local:T 'Artists'}" CommandParameter="Artists" Tag="{Binding SearchFilter, Converter={StaticResource Equals}, ConverterParameter=Artists}" />
+                        <local:NavItem Style="{StaticResource FilterChip}" Glyph="&#xE958;" Content="{local:T 'Albums'}" CommandParameter="Albums" Tag="{Binding SearchFilter, Converter={StaticResource Equals}, ConverterParameter=Albums}" />
+                        <local:NavItem Style="{StaticResource FilterChip}" Glyph="&#xE90B;" Content="{local:T 'Playlists'}" CommandParameter="Playlists" Tag="{Binding SearchFilter, Converter={StaticResource Equals}, ConverterParameter=Playlists}" />
+                    </StackPanel>
+                </local:HoverSlide>
+                <Border Grid.Row="1" Background="{DynamicResource DividerBrush}" Margin="14,0" />
+                <TextBlock Grid.Row="2" Text="{Binding SearchNote}" FontSize="14" Foreground="{DynamicResource SubtleTextBrush}" Margin="24,20" TextWrapping="Wrap" Visibility="{Binding SearchNote, Converter={StaticResource NullToVis}}" />
+                <ScrollViewer x:Name="Scroller" Grid.Row="2" VerticalScrollBarVisibility="Auto" local:SmoothScroll.IsEnabled="True" Visibility="{Binding ShowSearchList, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <!-- what was searched for before -->
+                        <StackPanel Visibility="{Binding ShowRecentSearches, Converter={StaticResource BoolToVis}}">
+                            <Grid Margin="24,12,16,0">
+                                <TextBlock Text="{local:T 'Searched lately'}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource FaintTextBrush}" VerticalAlignment="Center" />
+                                <Button Style="{StaticResource GhostButton}" Content="{local:T 'Clear'}" Height="24" Padding="8,0" FontSize="12" HorizontalAlignment="Right" Command="{Binding ForgetSearchesCommand}" />
+                            </Grid>
+                            <ItemsControl ItemsSource="{Binding RecentSearches}" Focusable="False" Margin="18,6,12,2">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Style="{StaticResource PillButton}" Height="32" Padding="11,0,6,0" Margin="0,0,6,6" local:ButtonIcon.Glyph="&#xE81C;" Command="{Binding DataContext.SearchAgainCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding}" VerticalAlignment="Center" MaxWidth="230" TextTrimming="CharacterEllipsis" />
+                                                <Button Style="{StaticResource IconButton}" Content="&#xE8BB;" FontSize="7.5" Width="20" Height="20" Margin="5,0,0,0" ToolTip="{local:T 'Forget this one'}"
+                                                        Command="{Binding DataContext.ForgetSearchCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}" />
+                                            </StackPanel>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                        <TextBlock Text="{local:T 'Played lately'}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource FaintTextBrush}" Margin="24,12,0,0" Visibility="{Binding ShowPlayedLately, Converter={StaticResource BoolToVis}}" />
+                        <local:HoverSlide x:Name="HitsHost" Margin="8" MarkFill="{DynamicResource SelectedBrush}">
+                            <ItemsControl x:Name="Hits" ItemsSource="{Binding SearchHits}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:SearchHit}">
+                                        <Button Cursor="Hand" Focusable="False" Foreground="{DynamicResource TextBrush}" Command="{Binding DataContext.OpenSearchHitCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}"
+                                                ContextMenuOpening="Hit_ContextMenuOpening">
+                                            <Button.ContextMenu>
+                                                <ContextMenu />
+                                            </Button.ContextMenu>
+                                            <Button.Template>
+                                                <ControlTemplate TargetType="Button">
+                                                    <Border Background="Transparent" CornerRadius="10" Padding="10,7,6,7" local:HoverSlide.Item="10" local:HoverSlide.On="{Binding IsSelected}">
+                                                        <ContentPresenter />
+                                                    </Border>
+                                                </ControlTemplate>
+                                            </Button.Template>
+                                            <Grid local:HoverSlide.IsHosted="False">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="46" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="38" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border x:Name="Art" Width="46" Height="46" CornerRadius="8" Background="{DynamicResource RaisedBrush}">
+                                                    <Grid>
+                                                        <local:Icon x:Name="Blank" Glyph="&#xEC4F;" FontSize="15" Foreground="{DynamicResource FaintTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        <Border x:Name="Pic" CornerRadius="8" local:AsyncImage.BackgroundUrl="{Binding ImageUrl}" local:AsyncImage.Width="92" />
+                                                    </Grid>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
+                                                    <local:FadeEnd><TextBlock Text="{Binding Title}" FontSize="14.5" FontWeight="Bold" /></local:FadeEnd>
+                                                    <local:FadeEnd Margin="0,2,0,0"><TextBlock Text="{Binding Subtitle}" FontSize="12.5" Foreground="{DynamicResource SubtleTextBrush}" /></local:FadeEnd>
+                                                </StackPanel>
+                                                <TextBlock Grid.Column="2" Text="{Binding Duration}" FontSize="13" Foreground="{DynamicResource SubtleTextBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                <Button x:Name="More" Grid.Column="3" Style="{StaticResource IconButton}" FontSize="14" Width="30" Height="30" ToolTip="{local:T 'More'}" Click="More_Click" RenderTransformOrigin="0.5,0.5" Content="&#xE712;">
+                                                    <Button.RenderTransform>
+                                                        <RotateTransform Angle="90" />
+                                                    </Button.RenderTransform>
+                                                </Button>
+                                            </Grid>
+                                        </Button>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding IsArtist}" Value="True">
+                                                <Setter TargetName="Art" Property="CornerRadius" Value="23" />
+                                                <Setter TargetName="Pic" Property="CornerRadius" Value="23" />
+                                                <Setter TargetName="Blank" Property="Glyph" Value="&#xE77B;" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Kind}" Value="Link">
+                                                <Setter TargetName="Blank" Property="Glyph" Value="&#xE71B;" />
+                                                <Setter TargetName="More" Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </local:HoverSlide>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

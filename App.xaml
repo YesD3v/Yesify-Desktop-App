@@ -4,6 +4,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:Yesify"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
         <ResourceDictionary>
@@ -16,7 +17,7 @@
                 <Setter Property="Margin" Value="0,0,6,0" />
                 <Setter Property="VerticalAlignment" Value="Center" />
                 <Setter Property="SnapsToDevicePixels" Value="True" />
-                <Setter Property="ToolTip" Value="Explicit" />
+                <Setter Property="ToolTip" Value="{DynamicResource TipExplicit}" />
                 <Setter Property="Fill" Value="{DynamicResource InactiveIconBrush}" />
                 <Setter Property="Data">
                     <Setter.Value>
@@ -61,13 +62,24 @@
             </LinearGradientBrush>
             <SolidColorBrush x:Key="PanelBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="GlassChipBrush" Color="#17FFFFFF" />
+            <!-- What these styles say: they outlive the windows, so App.Speak sets it in the language in use. -->
+            <sys:String x:Key="TipExplicit">Explicit</sys:String>
+            <sys:String x:Key="TipLike">Add to Liked Songs</sys:String>
+            <sys:String x:Key="TipUnlike">Remove from Liked Songs</sys:String>
+            <!-- (these and all the others are set by Theme.cs, which has the palettes) -->
+            <SolidColorBrush x:Key="FloorBrush" Color="#FF131317" /> <!-- under a pop-up, so what's behind it doesn't come through -->
+            <SolidColorBrush x:Key="WarnBrush" Color="#FFFFC46B" />
+            <Color x:Key="HaloColor">#FF000000</Color> <!-- round big words on a photo -->
+            <SolidColorBrush x:Key="SheetBrush" Color="#F21A1A20" /> <!-- small things that float over the page -->
+            <SolidColorBrush x:Key="OnAccentBrush" Color="#FF0A0A0C" />
             <SolidColorBrush x:Key="PlayerBarBrush" Color="#5906070C" />
             <SolidColorBrush x:Key="CardBrush" Color="#17FFFFFF" />
             <SolidColorBrush x:Key="CardBorderBrush" Color="Transparent" />
             <SolidColorBrush x:Key="TooltipBrush" Color="#F21A1A20" />
             <SolidColorBrush x:Key="TooltipBorderBrush" Color="#33FFFFFF" />
             <SolidColorBrush x:Key="IdleShadeBrush" Color="#8C000000" />
-            <SolidColorBrush x:Key="LoadingRingBrush" Color="White" />
+            <!-- "No lyrics", big and barely there. -->
+            <SolidColorBrush x:Key="GhostTextBrush" Color="#1FFFFFFF" />
             <!-- Headings are set wide. -->
             <ScaleTransform x:Key="HeadingStretch" ScaleX="1.16" ScaleY="1" />
             <LinearGradientBrush x:Key="MainPanelBrush" StartPoint="0,0" EndPoint="0,1">
@@ -88,8 +100,8 @@
             </Style>
             <!-- Over a group of settings -->
             <Style x:Key="SettingsHeading" TargetType="TextBlock" BasedOn="{StaticResource PageTitle}">
-                <Setter Property="FontSize" Value="21" />
-                <Setter Property="Margin" Value="2,34,0,14" />
+                <Setter Property="FontSize" Value="15" />
+                <Setter Property="Margin" Value="2,26,0,12" />
             </Style>
             <Style x:Key="SettingsCard" TargetType="Border">
                 <Setter Property="CornerRadius" Value="16" />
@@ -127,50 +139,62 @@
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" Background="Transparent" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                            <Border x:Name="Bd" Background="Transparent" CornerRadius="9" Padding="{TemplateBinding Padding}" local:HoverSlide.Item="9"
+                                    local:HoverSlide.On="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}, FallbackValue=False, TargetNullValue=False}">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                                 </Trigger>
                                 <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentBrush}" />
-                                    <Setter Property="Foreground" Value="#FF0A0A0E" />
+                                    <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
                                 </DataTrigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
             </Style>
-            <!-- Settings: a look to pick, with a little picture of it. Tag=True is the one in use. -->
-            <Style x:Key="LookCard" TargetType="Button">
+            <!-- Settings: a look or a color theme to pick, as a little picture of the app (ThemePreview). -->
+            <Style x:Key="PreviewButton" TargetType="Button">
                 <Setter Property="Cursor" Value="Hand" />
                 <Setter Property="Focusable" Value="False" />
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-                <Setter Property="FontSize" Value="14" />
-                <Setter Property="FontWeight" Value="Bold" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <StackPanel>
-                                <Border x:Name="Edge" CornerRadius="18" BorderThickness="2" BorderBrush="Transparent" Padding="3" Background="Transparent">
-                                    <Border Height="138" CornerRadius="14" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1">
-                                        <ContentPresenter ContentTemplate="{TemplateBinding ContentTemplate}" />
-                                    </Border>
-                                </Border>
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="8,9,0,0">
-                                    <Ellipse x:Name="Dot" Width="8" Height="8" Margin="0,1,8,0" Fill="{DynamicResource AccentBrush}" VerticalAlignment="Center" Visibility="Collapsed" />
-                                    <TextBlock Text="{TemplateBinding Content}" VerticalAlignment="Center" />
+                            <Border Background="Transparent" CornerRadius="14" Padding="4" local:HoverSlide.Item="14"
+                                    local:HoverSlide.On="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}, FallbackValue=False, TargetNullValue=False}">
+                                <ContentPresenter />
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- Settings: a page in the list on the left. Tag=True is the one open. -->
+            <Style x:Key="SettingsNav" TargetType="local:NavItem">
+                <Setter Property="Foreground" Value="{DynamicResource SubtleTextBrush}" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Height" Value="30" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="local:NavItem">
+                            <Border x:Name="Bd" Background="Transparent" CornerRadius="9" Padding="10,0" local:HoverSlide.Item="9"
+                                    local:HoverSlide.On="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}, FallbackValue=False, TargetNullValue=False}">
+                                <StackPanel Orientation="Horizontal">
+                                    <local:Icon Glyph="{TemplateBinding Glyph}" FontSize="13" Width="18" VerticalAlignment="Center" />
+                                    <TextBlock Text="{TemplateBinding Content}" Margin="10,0,0,0" VerticalAlignment="Center" />
                                 </StackPanel>
-                            </StackPanel>
+                            </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource HoverBrush}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                                 </Trigger>
                                 <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                                    <Setter TargetName="Edge" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
-                                    <Setter TargetName="Dot" Property="Visibility" Value="Visible" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                                 </DataTrigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -183,6 +207,7 @@
             <local:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True" />
             <local:BoolToVisibilityConverter x:Key="BoolToHidden" KeepLayout="True" />
             <local:NullToVisibilityConverter x:Key="NullToVis" />
+            <local:HasTextConverter x:Key="HasText" />
             <local:NullToVisibilityConverter x:Key="InvNullToVis" Invert="True" />
             <local:PlayGlyphConverter x:Key="PlayGlyph" />
             <local:RepeatGlyphConverter x:Key="RepeatGlyph" />
@@ -202,7 +227,6 @@
             <local:GlyphTemplateSelector x:Key="IconGlyphSelector" Glyph="{StaticResource IconGlyph}" />
             <local:EqualsConverter x:Key="Equals" />
             <local:EqualsToVisibilityConverter x:Key="EqualsVis" />
-            <local:PresetBrushConverter x:Key="PresetBrush" />
             <local:VolumeGlyphConverter x:Key="VolumeGlyph" />
 
             <!-- Flat icon / text button -->
@@ -219,21 +243,20 @@
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="18" RenderTransformOrigin="0.5,0.5">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="18" local:HoverSlide.Item="18" RenderTransformOrigin="0.5,0.5">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+                                </Trigger>
+                                <MultiTrigger>
+                                    <MultiTrigger.Conditions>
+                                        <Condition Property="IsMouseOver" Value="True" />
+                                        <Condition Property="local:HoverSlide.IsHosted" Value="False" />
+                                    </MultiTrigger.Conditions>
                                     <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}" />
-                                </Trigger>
-                                <Trigger Property="IsPressed" Value="True">
-                                    <Setter TargetName="Bd" Property="RenderTransform">
-                                        <Setter.Value>
-                                            <ScaleTransform ScaleX="0.9" ScaleY="0.9" />
-                                        </Setter.Value>
-                                    </Setter>
-                                </Trigger>
+                                </MultiTrigger>
                                 <Trigger Property="IsEnabled" Value="False">
                                     <Setter Property="Opacity" Value="0.4" />
                                 </Trigger>
@@ -243,18 +266,21 @@
                 </Setter>
             </Style>
 
+            <!-- Smart shuffle's mark: a little four-pointed spark -->
+            <StreamGeometry x:Key="Sparkle">M4,0 C4.4,2.6 5.4,3.6 8,4 C5.4,4.4 4.4,5.4 4,8 C3.6,5.4 2.6,4.4 0,4 C2.6,3.6 3.6,2.6 4,0 Z</StreamGeometry>
+
             <!-- Like toggle; DataContext must be a Track -->
             <Style x:Key="HeartButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
                 <Setter Property="Content" Value="&#xEB51;" />
                 <Setter Property="FontSize" Value="15" />
                 <Setter Property="Width" Value="32" />
                 <Setter Property="Height" Value="32" />
-                <Setter Property="ToolTip" Value="Add to Liked Songs" />
+                <Setter Property="ToolTip" Value="{DynamicResource TipLike}" />
                 <Style.Triggers>
                     <DataTrigger Binding="{Binding IsLiked}" Value="True">
                         <Setter Property="Content" Value="&#xEB52;" />
                         <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
-                        <Setter Property="ToolTip" Value="Remove from Liked Songs" />
+                        <Setter Property="ToolTip" Value="{DynamicResource TipUnlike}" />
                     </DataTrigger>
                 </Style.Triggers>
             </Style>
@@ -284,24 +310,20 @@
                                 </Grid.ColumnDefinitions>
                                 <ContentPresenter VerticalAlignment="Center" />
                                 <Border x:Name="Track" Grid.Column="1" Width="40" Height="24" CornerRadius="12" Margin="10,0,0,0"
-                                        BorderThickness="1" BorderBrush="#33FFFFFF">
-                                    <Border.Background>
-                                        <SolidColorBrush Color="#33FFFFFF" />
-                                    </Border.Background>
+                                        BorderThickness="1" BorderBrush="{DynamicResource SwitchEdgeBrush}" Background="{DynamicResource SwitchBrush}">
                                     <Grid>
                                     <!-- the "on" color fades in over the track -->
                                     <Border x:Name="On" CornerRadius="12" Margin="-1" Background="{DynamicResource AccentBrush}" Opacity="0" />
-                                    <Ellipse x:Name="Knob" Width="18" Height="18" HorizontalAlignment="Left" Margin="2,0,0,0" RenderTransformOrigin="0.5,0.5">
-                                        <Ellipse.Fill>
-                                            <SolidColorBrush Color="#FFFFFFFF" />
-                                        </Ellipse.Fill>
-                                        <Ellipse.RenderTransform>
+                                    <Grid x:Name="Knob" Width="18" Height="18" HorizontalAlignment="Left" Margin="2,0,0,0" RenderTransformOrigin="0.5,0.5">
+                                        <Grid.RenderTransform>
                                             <TransformGroup>
                                                 <ScaleTransform />
                                                 <TranslateTransform />
                                             </TransformGroup>
-                                        </Ellipse.RenderTransform>
-                                    </Ellipse>
+                                        </Grid.RenderTransform>
+                                        <Ellipse Fill="White" />
+                                        <Ellipse x:Name="KnobOn" Fill="{DynamicResource SwitchKnobOnBrush}" Opacity="0" />
+                                    </Grid>
                                     </Grid>
                                 </Border>
                             </Grid>
@@ -313,12 +335,11 @@
                                                 <DoubleAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.X)"
                                                                  To="16" Duration="0:0:0.22">
                                                     <DoubleAnimation.EasingFunction>
-                                                        <CubicEase EasingMode="EaseOut" />
+                                                        <QuarticEase EasingMode="EaseOut" />
                                                     </DoubleAnimation.EasingFunction>
                                                 </DoubleAnimation>
                                                 <DoubleAnimation Storyboard.TargetName="On" Storyboard.TargetProperty="Opacity" To="0.95" Duration="0:0:0.22" />
-                                                <ColorAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(Shape.Fill).(SolidColorBrush.Color)"
-                                                                To="#FF101016" Duration="0:0:0.22" />
+                                                <DoubleAnimation Storyboard.TargetName="KnobOn" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.22" />
                                             </Storyboard>
                                         </BeginStoryboard>
                                     </Trigger.EnterActions>
@@ -328,19 +349,18 @@
                                                 <DoubleAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.X)"
                                                                  To="0" Duration="0:0:0.22">
                                                     <DoubleAnimation.EasingFunction>
-                                                        <CubicEase EasingMode="EaseOut" />
+                                                        <QuarticEase EasingMode="EaseOut" />
                                                     </DoubleAnimation.EasingFunction>
                                                 </DoubleAnimation>
                                                 <DoubleAnimation Storyboard.TargetName="On" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.22" />
-                                                <ColorAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(Shape.Fill).(SolidColorBrush.Color)"
-                                                                To="#FFFFFFFF" Duration="0:0:0.22" />
+                                                <DoubleAnimation Storyboard.TargetName="KnobOn" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.22" />
                                             </Storyboard>
                                         </BeginStoryboard>
                                     </Trigger.ExitActions>
                                 </Trigger>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-                                    <Setter TargetName="Track" Property="BorderBrush" Value="#59FFFFFF" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+                                    <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource SwitchEdgeHoverBrush}" />
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -374,7 +394,8 @@
                                 <!-- The player's button while a song loads (Tag="Player"): grayed out, already showing
                                      pause; the gray fades away once the song plays. -->
                                 <Ellipse x:Name="Loading" Fill="#FF77777D" Opacity="0" IsHitTestVisible="False" />
-                                <ContentPresenter x:Name="Glyph" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <local:PlayPauseMark x:Name="Glyph" Glyph="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" FontSize="{TemplateBinding FontSize}"
+                                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Grid>
                             <ControlTemplate.Triggers>
                                 <MultiDataTrigger>
@@ -382,7 +403,7 @@
                                         <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="Player" />
                                         <Condition Binding="{Binding IsResolving}" Value="True" />
                                     </MultiDataTrigger.Conditions>
-                                    <Setter TargetName="Glyph" Property="Content" Value="&#xE769;" />
+                                    <Setter TargetName="Glyph" Property="Glyph" Value="&#xE769;" />
                                     <MultiDataTrigger.EnterActions>
                                         <BeginStoryboard>
                                             <Storyboard>
@@ -395,7 +416,7 @@
                                             <Storyboard>
                                                 <DoubleAnimation Storyboard.TargetName="Loading" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.5">
                                                     <DoubleAnimation.EasingFunction>
-                                                        <QuadraticEase EasingMode="EaseOut" />
+                                                        <QuarticEase EasingMode="EaseOut" />
                                                     </DoubleAnimation.EasingFunction>
                                                 </DoubleAnimation>
                                             </Storyboard>
@@ -409,13 +430,6 @@
                                         </Setter.Value>
                                     </Setter>
                                     <Setter TargetName="Shine" Property="Opacity" Value="1" />
-                                </Trigger>
-                                <Trigger Property="IsPressed" Value="True">
-                                    <Setter TargetName="Body" Property="RenderTransform">
-                                        <Setter.Value>
-                                            <ScaleTransform ScaleX="0.94" ScaleY="0.94" />
-                                        </Setter.Value>
-                                    </Setter>
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -431,7 +445,7 @@
 
             <!-- Liner-style glass chip: a rounded square of frosted white, for hero actions (shuffle, save, more). -->
             <Style x:Key="GlassIconButton" TargetType="Button" BasedOn="{StaticResource IconButton}">
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                 <Setter Property="Background" Value="{DynamicResource GlassChipBrush}" />
                 <Setter Property="Width" Value="44" />
                 <Setter Property="Height" Value="40" />
@@ -440,20 +454,17 @@
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
                             <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1"
-                                    CornerRadius="10" RenderTransformOrigin="0.5,0.5">
+                                    CornerRadius="12" local:HoverSlide.Item="12" RenderTransformOrigin="0.5,0.5">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True">
+                                <MultiTrigger>
+                                    <MultiTrigger.Conditions>
+                                        <Condition Property="IsMouseOver" Value="True" />
+                                        <Condition Property="local:HoverSlide.IsHosted" Value="False" />
+                                    </MultiTrigger.Conditions>
                                     <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}" />
-                                </Trigger>
-                                <Trigger Property="IsPressed" Value="True">
-                                    <Setter TargetName="Bd" Property="RenderTransform">
-                                        <Setter.Value>
-                                            <ScaleTransform ScaleX="0.94" ScaleY="0.94" />
-                                        </Setter.Value>
-                                    </Setter>
-                                </Trigger>
+                                </MultiTrigger>
                                 <Trigger Property="IsEnabled" Value="False">
                                     <Setter Property="Opacity" Value="0.4" />
                                 </Trigger>
@@ -471,24 +482,26 @@
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" Background="Transparent" CornerRadius="9" RenderTransformOrigin="0.5,0.5">
+                            <Border x:Name="Bd" Background="Transparent" CornerRadius="9" local:HoverSlide.Item="9" RenderTransformOrigin="0.5,0.5">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource RaisedBrush}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                                 </Trigger>
+                                <MultiTrigger>
+                                    <MultiTrigger.Conditions>
+                                        <Condition Property="IsMouseOver" Value="True" />
+                                        <Condition Property="local:HoverSlide.IsHosted" Value="False" />
+                                    </MultiTrigger.Conditions>
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource RaisedBrush}" />
+                                </MultiTrigger>
                                 <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
                                     <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                                     <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SelectedBrush}" />
                                 </DataTrigger>
-                                <Trigger Property="IsPressed" Value="True">
-                                    <Setter TargetName="Bd" Property="RenderTransform">
-                                        <Setter.Value>
-                                            <ScaleTransform ScaleX="0.92" ScaleY="0.92" />
-                                        </Setter.Value>
-                                    </Setter>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="Bd" Property="Opacity" Value="0.32" />
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -498,28 +511,33 @@
 
             <!-- Filter chip (Library: All / Playlists / Albums). Tag=True is the selected one: light, dark text. -->
             <Style x:Key="ChipButton" TargetType="Button">
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                 <Setter Property="Background" Value="{DynamicResource GlassChipBrush}" />
                 <Setter Property="FontSize" Value="13" />
                 <Setter Property="FontWeight" Value="SemiBold" />
-                <Setter Property="Height" Value="34" />
+                <Setter Property="Height" Value="36" />
                 <Setter Property="Padding" Value="16,0" />
                 <Setter Property="Cursor" Value="Hand" />
                 <Setter Property="Focusable" Value="False" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}"
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="12" Padding="{TemplateBinding Padding}" local:HoverSlide.Item="12"
+                                    local:HoverSlide.On="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}, FallbackValue=False, TargetNullValue=False}"
                                     BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True">
+                                <MultiTrigger>
+                                    <MultiTrigger.Conditions>
+                                        <Condition Property="IsMouseOver" Value="True" />
+                                        <Condition Property="local:HoverSlide.IsHosted" Value="False" />
+                                    </MultiTrigger.Conditions>
                                     <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}" />
-                                </Trigger>
+                                </MultiTrigger>
                                 <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
-                                    <Setter Property="Foreground" Value="#FF0A0A0E" />
+                                    <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+                                    <Setter TargetName="Bd" Property="Background" Value="Transparent" /> <!-- the group's mark is behind it -->
                                 </DataTrigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -527,29 +545,36 @@
                 </Setter>
             </Style>
 
-            <!-- Pill text button -->
+            <!-- Buttons with words. All the same height and corners, with an icon in front (local:ButtonIcon.Glyph):
+                 PillButton is the quiet one, AccentPillButton the main one, GhostButton barely there. -->
             <Style x:Key="PillButton" TargetType="Button">
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-                <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+                <Setter Property="Background" Value="{DynamicResource ButtonBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource ButtonBorderBrush}" />
                 <Setter Property="FontSize" Value="13" />
                 <Setter Property="FontWeight" Value="SemiBold" />
-                <Setter Property="Padding" Value="18,8" />
+                <Setter Property="Height" Value="36" />
+                <Setter Property="Padding" Value="15,0" />
                 <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Focusable" Value="False" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="12" Padding="{TemplateBinding Padding}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <local:Icon x:Name="Lead" Glyph="{Binding Path=(local:ButtonIcon.Glyph), RelativeSource={RelativeSource TemplatedParent}}" FontSize="13" Margin="-2,0,8,0" VerticalAlignment="Center" Visibility="Collapsed" />
+                                    <ContentPresenter VerticalAlignment="Center" />
+                                </StackPanel>
                             </Border>
                             <ControlTemplate.Triggers>
+                                <DataTrigger Binding="{Binding Path=(local:ButtonIcon.Glyph), RelativeSource={RelativeSource Self}, Converter={StaticResource HasText}}" Value="True">
+                                    <Setter TargetName="Lead" Property="Visibility" Value="Visible" />
+                                </DataTrigger>
                                 <Trigger Property="IsMouseOver" Value="True">
                                     <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}" />
                                 </Trigger>
-                                <Trigger Property="IsPressed" Value="True">
-                                    <Setter TargetName="Bd" Property="Opacity" Value="0.75" />
-                                </Trigger>
                                 <Trigger Property="IsEnabled" Value="False">
-                                    <Setter Property="Opacity" Value="0.5" />
+                                    <Setter Property="Opacity" Value="0.45" />
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -559,22 +584,122 @@
 
             <Style x:Key="AccentPillButton" TargetType="Button" BasedOn="{StaticResource PillButton}">
                 <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
-                <Setter Property="Foreground" Value="#FF0A0A0C" />
+                <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+                <Setter Property="Padding" Value="17,0" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="12" Padding="{TemplateBinding Padding}">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <local:Icon x:Name="Lead" Glyph="{Binding Path=(local:ButtonIcon.Glyph), RelativeSource={RelativeSource TemplatedParent}}" FontSize="13" Margin="-2,0,8,0" VerticalAlignment="Center" Visibility="Collapsed" />
+                                    <ContentPresenter VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <DataTrigger Binding="{Binding Path=(local:ButtonIcon.Glyph), RelativeSource={RelativeSource Self}, Converter={StaticResource HasText}}" Value="True">
+                                    <Setter TargetName="Lead" Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Opacity" Value="0.45" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="GhostButton" TargetType="Button" BasedOn="{StaticResource PillButton}">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="Foreground" Value="{DynamicResource SubtleTextBrush}" />
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="Height" Value="30" />
+                <Setter Property="Padding" Value="11,0" />
+            </Style>
+
+            <!-- Settings, Shortcuts: the keys, which are clicked to change them -->
+            <Style x:Key="KeyButton" TargetType="Button" BasedOn="{StaticResource PillButton}">
+                <Setter Property="MinWidth" Value="104" />
+                <Setter Property="Height" Value="32" />
+                <Setter Property="Padding" Value="12,0" />
+                <Setter Property="FontSize" Value="12.5" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsRecording}" Value="True">
+                        <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                        <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+
+            <!-- The round arrows on a row that goes on sideways -->
+            <Style x:Key="RowArrow" TargetType="Button">
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+                <Setter Property="FontSize" Value="15" />
+                <Setter Property="Width" Value="38" />
+                <Setter Property="Height" Value="38" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" Background="{DynamicResource SheetBrush}" BorderBrush="{DynamicResource SheetBorderBrush}" BorderThickness="1" CornerRadius="19">
+                                <local:Icon Glyph="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" FontSize="{TemplateBinding FontSize}" Bold="0.5" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SheetHoverBrush}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- SideRow.cs: tiles or columns side by side, arrows over its ends while the pointer is on it -->
+            <Style TargetType="local:SideRow">
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="ItemsPanel">
+                    <Setter.Value>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </Setter.Value>
+                </Setter>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="local:SideRow">
+                            <Grid Background="Transparent">
+                                <ScrollViewer x:Name="PART_Scroller" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" CanContentScroll="False" Focusable="False">
+                                    <ItemsPresenter x:Name="PART_Items" />
+                                </ScrollViewer>
+                                <Grid x:Name="PART_BackSpot" Width="38" Height="38" HorizontalAlignment="Left" Opacity="0" IsHitTestVisible="False">
+                                    <Button x:Name="PART_Back" Style="{StaticResource RowArrow}" Content="&#xE76B;" />
+                                </Grid>
+                                <Grid x:Name="PART_OnSpot" Width="38" Height="38" HorizontalAlignment="Right" Opacity="0" IsHitTestVisible="False">
+                                    <Button x:Name="PART_On" Style="{StaticResource RowArrow}" Content="&#xE76C;" />
+                                </Grid>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- A ConfirmButton asking "Sure?" -->
+            <Style x:Key="SureButton" TargetType="Button" BasedOn="{StaticResource PillButton}">
+                <Setter Property="Foreground" Value="White" />
+                <Setter Property="Padding" Value="16,0" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Bd" Background="#FFD42F37" CornerRadius="12" Padding="{TemplateBinding Padding}">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
-                                </Trigger>
-                                <Trigger Property="IsPressed" Value="True">
-                                    <Setter TargetName="Bd" Property="Opacity" Value="0.75" />
-                                </Trigger>
-                                <Trigger Property="IsEnabled" Value="False">
-                                    <Setter Property="Opacity" Value="0.5" />
+                                    <Setter TargetName="Bd" Property="Background" Value="#FFE23E46" />
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -594,14 +719,21 @@
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}"
+                                    local:HoverSlide.Item="10" local:HoverSlide.On="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}, FallbackValue=False, TargetNullValue=False}">
                                 <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" />
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource RaisedBrush}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                                 </Trigger>
+                                <MultiTrigger>
+                                    <MultiTrigger.Conditions>
+                                        <Condition Property="IsMouseOver" Value="True" />
+                                        <Condition Property="local:HoverSlide.IsHosted" Value="False" />
+                                    </MultiTrigger.Conditions>
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource RaisedBrush}" />
+                                </MultiTrigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Setter.Value>
@@ -621,14 +753,20 @@
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
-                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8">
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" local:HoverSlide.Item="8">
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                                 </Trigger>
+                                <MultiTrigger>
+                                    <MultiTrigger.Conditions>
+                                        <Condition Property="IsMouseOver" Value="True" />
+                                        <Condition Property="local:HoverSlide.IsHosted" Value="False" />
+                                    </MultiTrigger.Conditions>
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}" />
+                                </MultiTrigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Setter.Value>
@@ -654,9 +792,9 @@
 
             <!-- Text input -->
             <Style x:Key="InputBox" TargetType="TextBox">
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                 <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
-                <Setter Property="CaretBrush" Value="{StaticResource TextBrush}" />
+                <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}" />
                 <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}" />
                 <Setter Property="FontSize" Value="14" />
                 <Setter Property="Padding" Value="14,0" />
@@ -665,7 +803,7 @@
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="TextBox">
-                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10"
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="12"
                                     BorderThickness="1" BorderBrush="Transparent">
                                 <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
                             </Border>
@@ -693,25 +831,28 @@
                     <Setter.Value>
                         <ControlTemplate TargetType="Slider">
                             <Grid x:Name="Root" Background="Transparent">
-                                <Border Height="4" CornerRadius="2" Background="#5AFFFFFF" VerticalAlignment="Center" />
-                                <Border x:Name="Fill" Height="4" CornerRadius="2" Background="{TemplateBinding Foreground}"
+                                <Border x:Name="Rail" Height="4" CornerRadius="4" Background="{DynamicResource RailBrush}" VerticalAlignment="Center" />
+                                <Border x:Name="Fill" Height="{Binding Height, ElementName=Rail}" CornerRadius="4" Background="{TemplateBinding Foreground}"
                                         HorizontalAlignment="Left" VerticalAlignment="Center">
                                     <Border.Width>
                                         <MultiBinding Converter="{StaticResource SliderFill}">
-                                            <Binding Path="Value" RelativeSource="{RelativeSource TemplatedParent}" />
+                                            <Binding Path="(local:SliderDrag.Shown)" RelativeSource="{RelativeSource TemplatedParent}" />
                                             <Binding Path="Minimum" RelativeSource="{RelativeSource TemplatedParent}" />
                                             <Binding Path="Maximum" RelativeSource="{RelativeSource TemplatedParent}" />
                                             <Binding Path="ActualWidth" ElementName="Root" />
                                         </MultiBinding>
                                     </Border.Width>
                                 </Border>
-                                <Ellipse x:Name="Knob" Width="12" Height="12" Fill="White" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                <Ellipse x:Name="Knob" Width="12" Height="12" Fill="{DynamicResource KnobBrush}" HorizontalAlignment="Left" VerticalAlignment="Center"
                                          Opacity="0" IsHitTestVisible="False">
+                                    <Ellipse.Effect>
+                                        <DropShadowEffect BlurRadius="6" ShadowDepth="1" Opacity="0.35" />
+                                    </Ellipse.Effect>
                                     <Ellipse.RenderTransform>
                                         <TranslateTransform>
                                             <TranslateTransform.X>
                                                 <MultiBinding Converter="{StaticResource SliderFill}" ConverterParameter="12">
-                                                    <Binding Path="Value" RelativeSource="{RelativeSource TemplatedParent}" />
+                                                    <Binding Path="(local:SliderDrag.Shown)" RelativeSource="{RelativeSource TemplatedParent}" />
                                                     <Binding Path="Minimum" RelativeSource="{RelativeSource TemplatedParent}" />
                                                     <Binding Path="Maximum" RelativeSource="{RelativeSource TemplatedParent}" />
                                                     <Binding Path="ActualWidth" ElementName="Root" />
@@ -723,7 +864,30 @@
                             </Grid>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="Knob" Property="Opacity" Value="1" />
+                                    <Trigger.EnterActions>
+                                        <BeginStoryboard>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.14" />
+                                                <DoubleAnimation Storyboard.TargetName="Rail" Storyboard.TargetProperty="Height" To="7" Duration="0:0:0.22">
+                                                    <DoubleAnimation.EasingFunction>
+                                                        <QuarticEase EasingMode="EaseOut" />
+                                                    </DoubleAnimation.EasingFunction>
+                                                </DoubleAnimation>
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </Trigger.EnterActions>
+                                    <Trigger.ExitActions>
+                                        <BeginStoryboard>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2" />
+                                                <DoubleAnimation Storyboard.TargetName="Rail" Storyboard.TargetProperty="Height" To="4" Duration="0:0:0.3">
+                                                    <DoubleAnimation.EasingFunction>
+                                                        <QuarticEase EasingMode="EaseOut" />
+                                                    </DoubleAnimation.EasingFunction>
+                                                </DoubleAnimation>
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </Trigger.ExitActions>
                                     <Setter TargetName="Fill" Property="Background" Value="{DynamicResource AccentBrush}" />
                                 </Trigger>
                             </ControlTemplate.Triggers>
@@ -778,7 +942,7 @@
 
             <!-- Tooltips: a small dark pill instead of the Windows default box. -->
             <Style TargetType="ToolTip">
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                 <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
                 <Setter Property="FontSize" Value="12" />
                 <Setter Property="FontWeight" Value="Normal" />
@@ -799,7 +963,7 @@
             <PopupAnimation x:Key="{x:Static SystemParameters.MenuPopupAnimationKey}">None</PopupAnimation>
             <Style TargetType="ContextMenu">
                 <Setter Property="Background" Value="{DynamicResource MenuBrush}" />
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                 <Setter Property="BorderBrush" Value="{DynamicResource DividerBrush}" />
                 <Setter Property="MinWidth" Value="190" />
                 <Setter Property="Template">
@@ -811,7 +975,12 @@
                                 </Grid.RenderTransform>
                                 <Border local:Frost.Enabled="True" CornerRadius="8" />
                                 <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
-                                    <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                    <local:HoverSlide Fill="{x:Null}" MarkFill="{DynamicResource HoverBrush}">
+                                        <!-- a long one scrolls instead of running off the screen -->
+                                        <ScrollViewer MaxHeight="{x:Static local:Menus.MaxHeight}" VerticalScrollBarVisibility="Auto" Focusable="False" local:SmoothScroll.IsEnabled="True">
+                                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                        </ScrollViewer>
+                                    </local:HoverSlide>
                                 </Border>
                             </Grid>
                             <ControlTemplate.Triggers>
@@ -823,12 +992,12 @@
                                                 <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="Opacity" From="0" To="1" BeginTime="0:0:0.03" Duration="0:0:0.12" />
                                                 <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" From="0.97" To="1" BeginTime="0:0:0.03" Duration="0:0:0.16">
                                                     <DoubleAnimation.EasingFunction>
-                                                        <CubicEase EasingMode="EaseOut" />
+                                                        <QuarticEase EasingMode="EaseOut" />
                                                     </DoubleAnimation.EasingFunction>
                                                 </DoubleAnimation>
                                                 <DoubleAnimation Storyboard.TargetName="Root" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="0.97" To="1" BeginTime="0:0:0.03" Duration="0:0:0.16">
                                                     <DoubleAnimation.EasingFunction>
-                                                        <CubicEase EasingMode="EaseOut" />
+                                                        <QuarticEase EasingMode="EaseOut" />
                                                     </DoubleAnimation.EasingFunction>
                                                 </DoubleAnimation>
                                             </Storyboard>
@@ -848,13 +1017,14 @@
                 </Setter>
             </Style>
             <Style TargetType="MenuItem">
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                 <Setter Property="FontSize" Value="13" />
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="MenuItem">
                             <Grid>
-                                <Border x:Name="Bd" Padding="12,7" CornerRadius="5" Background="Transparent">
+                                <Border x:Name="Bd" Padding="12,7" CornerRadius="5" Background="Transparent" local:HoverSlide.Item="5"
+                                        local:HoverSlide.On="{Binding IsHighlighted, RelativeSource={RelativeSource TemplatedParent}}">
                                     <Grid>
                                         <ContentPresenter ContentSource="Header" Margin="0,0,22,0" RecognizesAccessKey="False" />
                                         <TextBlock x:Name="Arrow" Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="10" Visibility="Collapsed"
@@ -867,15 +1037,17 @@
                                     <Grid MinWidth="190">
                                         <Border local:Frost.Enabled="True" CornerRadius="8" />
                                         <Border Background="{DynamicResource MenuBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
-                                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                            <local:HoverSlide Fill="{x:Null}" MarkFill="{DynamicResource HoverBrush}">
+                                                <!-- Add to Playlist with a lot of playlists: it scrolls -->
+                                                <ScrollViewer MaxHeight="{x:Static local:Menus.MaxHeight}" VerticalScrollBarVisibility="Auto" Focusable="False" local:SmoothScroll.IsEnabled="True">
+                                                    <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                                </ScrollViewer>
+                                            </local:HoverSlide>
                                         </Border>
                                     </Grid>
                                 </Popup>
                             </Grid>
                             <ControlTemplate.Triggers>
-                                <Trigger Property="IsHighlighted" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBrush}" />
-                                </Trigger>
                                 <Trigger Property="Role" Value="SubmenuHeader">
                                     <Setter TargetName="Arrow" Property="Visibility" Value="Visible" />
                                 </Trigger>
@@ -899,9 +1071,9 @@
 
             <!-- Sidebar toggle icon: a window with a sidebar. Takes the button's colour. -->
             <DataTemplate x:Key="SidebarGlyph">
-                <Grid Width="17" Height="14">
-                    <Rectangle StrokeThickness="1.8" RadiusX="3" RadiusY="3" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                    <Rectangle Width="1.8" HorizontalAlignment="Left" Margin="5.5,1,0,1" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                <Grid Width="19" Height="16">
+                    <Rectangle StrokeThickness="2.5" RadiusX="4" RadiusY="4" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                    <Rectangle Width="2.5" HorizontalAlignment="Left" Margin="6,1,0,1" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                 </Grid>
             </DataTemplate>
 
@@ -909,7 +1081,6 @@
             <Style x:Key="SideNavButton" TargetType="Button" BasedOn="{StaticResource NavButton}">
                 <Style.Triggers>
                     <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True">
-                        <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
                         <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                     </DataTrigger>
                 </Style.Triggers>
@@ -927,16 +1098,18 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <Border Width="36" Height="36" CornerRadius="11" Background="{DynamicResource RaisedBrush}" VerticalAlignment="Center" Margin="0,0,14,0">
-                                    <TextBlock Text="{TemplateBinding Glyph}" FontFamily="{StaticResource IconFont}" FontWeight="Normal" FontSize="15" Foreground="{DynamicResource AccentBrush}"
-                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    <local:Icon Glyph="{TemplateBinding Glyph}" FontSize="14" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,24,0">
                                     <TextBlock Text="{TemplateBinding Title}" FontSize="14" FontWeight="Bold" />
-                                    <TextBlock Text="{TemplateBinding Detail}" FontSize="12.5" LineHeight="17" Foreground="{DynamicResource SubtleTextBrush}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="Detail" Text="{TemplateBinding Detail}" FontSize="12.5" LineHeight="17" Foreground="{DynamicResource SubtleTextBrush}" Margin="0,2,0,0" TextWrapping="Wrap" />
                                 </StackPanel>
                                 <ContentPresenter Grid.Column="2" VerticalAlignment="Center" />
                             </Grid>
                             <ControlTemplate.Triggers>
+                                <Trigger Property="Detail" Value="{x:Null}">
+                                    <Setter TargetName="Detail" Property="Visibility" Value="Collapsed" />
+                                </Trigger>
                                 <Trigger Property="IsEnabled" Value="False">
                                     <Setter TargetName="Row" Property="Opacity" Value="0.42" />
                                 </Trigger>
@@ -948,9 +1121,9 @@
 
             <!-- Rectangular text field (playlist title / description). -->
             <Style x:Key="FieldBox" TargetType="TextBox">
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                 <Setter Property="Background" Value="{DynamicResource RaisedBrush}" />
-                <Setter Property="CaretBrush" Value="{StaticResource TextBrush}" />
+                <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}" />
                 <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}" />
                 <Setter Property="FontSize" Value="14" />
                 <Setter Property="Padding" Value="10,8" />

@@ -9,7 +9,7 @@ using Yesify.Models;
 
 namespace Yesify.Services;
 
-/// <summary>A page from YouTube Music: an artist, an album, a playlist, Explore, a genre...</summary>
+/// <summary>A page from YouTube Music: an artist, an album, a playlist, a genre...</summary>
 public sealed class MusicPage
 {
     public string Title { get; set; } = "";
@@ -23,8 +23,22 @@ public sealed class MusicPage
     /// <summary>Label over <see cref="Songs"/> when they're only part of the page ("Top songs").</summary>
     public string SongsTitle { get; set; } = "";
 
-    /// <summary>Playlist with all of an artist's songs ("VL…" browse id), for "See all songs".</summary>
+    /// <summary>Playlist with all of an artist's songs ("VL…" browse id).</summary>
     public string? AllSongsId { get; set; }
+
+    /// <summary>The start of that playlist (the page itself only lists five), most played first.</summary>
+    public List<Track> AllSongs { get; set; } = [];
+
+    /// <summary>An artist's page: its songs go in a shelf.</summary>
+    public bool IsArtist { get; init; }
+
+    /// <summary>An artist: their channel, the wide photo, their story in full, and how many listen.</summary>
+    public string? ChannelId { get; init; }
+    public string? BannerUrl { get; set; }
+    public string Bio { get; set; } = "";
+    public string Listeners { get; set; } = "";
+    public string Subscribers { get; set; } = "";
+    public string Views { get; set; } = "";
 
     /// <summary>The artist's Mix: an endless radio built from their songs.</summary>
     public string? RadioVideoId { get; set; }
@@ -52,13 +66,13 @@ public sealed class MusicSearchResults
 /// <summary>
 /// YouTube Music through the public InnerTube API its own website uses (no account, no key): search,
 /// artists (top songs, albums, singles, videos, playlists, "Fans might also like"), albums, playlists,
-/// Explore (new releases, trending, charts, moods &amp; genres) and radio. Songs play the exact upload
+/// charts, moods &amp; genres and radio. Songs play the exact upload
 /// YouTube Music lists, so they don't need matching.
 /// </summary>
 public sealed partial class YouTubeMusicService
 {
     private const string Api = "https://music.youtube.com/youtubei/v1/";
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private readonly HttpClient _http = Net.Client(20);
 
     // Search filters, as YouTube Music's own filter chips send them.
     private const string SongsFilter = "EgWKAQIIAWoKEAkQBRAKEAMQBA==";
@@ -168,7 +182,7 @@ public sealed partial class YouTubeMusicService
         var want = Squash(album);
         var wantBase = AlbumBase(album);
         var who = Squash(artist);
-        bool ByArtist(HomeItem a) => who.Length == 0 || Squash(a.Subtitle ?? "").Contains(who) || Squash(a.Title).Contains(who);
+        bool ByArtist(HomeItem a) => who.Length == 0 || Squash(a.KeptSubtitle).Contains(who) || Squash(a.Title).Contains(who);
         return found.FirstOrDefault(a => Squash(a.Title) == want && ByArtist(a))
                ?? found.FirstOrDefault(a => wantBase.Length > 0 && AlbumBase(a.Title) == wantBase && ByArtist(a));
     }
@@ -183,7 +197,7 @@ public sealed partial class YouTubeMusicService
 
     // ================================================================ pages
 
-    /// <param name="fans">Also look up fans' playlists of the artist (a search of its own).</param>
+    /// <param name="fans">The whole page: also fans' playlists of the artist (a search of its own) and the songs past the top five.</param>
     public async Task<MusicPage> ArtistAsync(string channelId, CancellationToken ct, bool fans = true)
     {
         var json = await BrowseRawAsync(channelId, null, ct);
@@ -191,14 +205,19 @@ public sealed partial class YouTubeMusicService
         var community = fans && Text((json?["header"]?["musicImmersiveHeaderRenderer"] ?? json?["header"]?["musicVisualHeaderRenderer"])?["title"]) is { Length: > 0 } who
             ? CommunityPlaylistsAsync(who, ct, 16)
             : Task.FromResult(new List<HomeItem>());
-        var page = new MusicPage();
+        var page = new MusicPage { IsArtist = true, ChannelId = channelId };
         var header = json?["header"]?["musicImmersiveHeaderRenderer"] ?? json?["header"]?["musicVisualHeaderRenderer"];
         page.Title = Text(header?["title"]);
         page.Description = ShortBio(Text(header?["description"]));
         page.ImageUrl = Image(json?["microformat"], 544) ?? Image(header?["thumbnail"], 544) ?? Image(header?["foregroundThumbnail"], 544);
         var audience = Text(header?["monthlyListenerCount"]);
         var subscribers = Text(header?["subscriptionButton"]?["subscribeButtonRenderer"]?["subscriberCountText"]);
-        page.Subtitle = audience.Length > 0 ? audience : subscribers.Length > 0 ? $"{subscribers} subscribers" : "Artist";
+        page.Listeners = audience.Split(' ')[0];
+        page.Subscribers = subscribers;
+        page.Subtitle = page.Listeners.Length > 0 ? $"{page.Listeners} monthly listeners" : subscribers.Length > 0 ? $"{subscribers} subscribers" : "Artist";
+        page.Bio = Text(header?["description"]);
+        page.Views = Text(FindAll(json, "musicDescriptionShelfRenderer").FirstOrDefault()?["subheader"]).Split(' ')[0] is { } views && long.TryParse(views.Replace(",", ""), out var n) ? Short(n) : "";
+        page.BannerUrl = Wide(header?["thumbnail"]);
         var radio = header?["startRadioButton"]?["buttonRenderer"]?["navigationEndpoint"]?["watchEndpoint"];
         page.RadioVideoId = (string?)radio?["videoId"];
         page.RadioPlaylistId = (string?)radio?["playlistId"];
@@ -211,11 +230,23 @@ public sealed partial class YouTubeMusicService
             page.Songs.AddRange(Items(shelf["contents"]).Select(i => ToTrack(i)).OfType<Track>());
             break;
         }
+        var songs = fans && page.AllSongsId is { } all ? StartOfAsync(all) : Task.FromResult(new List<Track>());
         page.Sections.AddRange(Carousels(json));
+        foreach (var album in page.Sections.SelectMany(s => s.Items).Where(i => i.Kind == HomeItemKind.MusicAlbum && i.By.Length == 0)) album.By = page.Title;
         var shown = page.Sections.SelectMany(s => s.Items).Select(i => i.Id).ToHashSet();
         var lists = (await community).Where(i => !shown.Contains(i.Id)).ToList();
         if (lists.Count > 0) page.Sections.Add(new HomeSection { Title = "Community playlists", Subtitle = "Made by listeners", Items = lists });
+        page.AllSongs = await songs;
         return page;
+
+        // The top five are there already: the rest isn't worth a long wait, or an error.
+        async Task<List<Track>> StartOfAsync(string id)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(4));
+            try { return (await PlaylistAsync(id, limit.Token, max: 100)).Songs; }
+            catch (Exception) when (!ct.IsCancellationRequested) { return []; }
+        }
     }
 
     public async Task<MusicPage> AlbumAsync(string browseId, CancellationToken ct)
@@ -317,28 +348,16 @@ public sealed partial class YouTubeMusicService
         return page;
     }
 
-    /// <summary>Explore: new albums and singles, trending songs, charts and top artists, moods and genres, new videos.</summary>
-    public async Task<MusicPage> ExploreAsync(CancellationToken ct)
+    /// <summary>The forty artists played most in a country right now, the first one the most.</summary>
+    public async Task<List<HomeItem>> TopArtistsAsync(string country, CancellationToken ct)
     {
-        var explore = BrowseRawAsync("FEmusic_explore", null, ct);
-        var charts = Quietly(BrowseRawAsync("FEmusic_charts", null, ct));
-        await Task.WhenAll(explore, charts);
-
-        var page = new MusicPage { Title = "Explore", Subtitle = "New releases, charts, moods and genres from YouTube Music" };
-        var all = Carousels(await explore).Concat(Carousels(await charts)).ToList();
-        string[] order = ["New albums & singles", "Trending", "Top artists", "Video charts", "Moods & genres", "New music videos"];
-        all.RemoveAll(s => s.Title.Length == 0); // the shortcut buttons at the top of YouTube Music's own page
-        page.Sections.AddRange(all.OrderBy(s => Array.IndexOf(order, s.Title) is var i and >= 0 ? i : order.Length));
-        foreach (var s in page.Sections.Where(s => s.Title == "Video charts")) s.Title = "Charts";
-        return page;
-
-        static async Task<JsonNode?> Quietly(Task<JsonNode?> t)
-        {
-            try { return await t; }
-            catch (OperationCanceledException) { throw; }
-            catch { return null; }
-        }
+        var body = new JsonObject { ["browseId"] = "FEmusic_charts", ["formData"] = new JsonObject { ["selectedValues"] = new JsonArray(country.ToUpperInvariant()) } };
+        return Carousels(await PostAsync("browse", body, ct)).SelectMany(s => s.Items).Where(i => i.Kind == HomeItemKind.MusicArtist).DistinctBy(i => i.Id).ToList();
     }
+
+    /// <summary>The cards of every mood and genre, moods first.</summary>
+    public async Task<List<HomeItem>> MoodsAsync(CancellationToken ct) =>
+        Carousels(await BrowseRawAsync("FEmusic_moods_and_genres", null, ct)).SelectMany(s => s.Items).Where(i => i.Kind == HomeItemKind.MusicCategory).DistinctBy(i => i.KeptTitle).ToList();
 
     /// <summary>
     /// Radio: songs like this one (or an artist's Mix), as YouTube Music's own "Up next" builds it.
@@ -374,7 +393,7 @@ public sealed partial class YouTubeMusicService
         {
             var kind = PageType(seg.FirstOrDefault(r => r?["navigationEndpoint"] != null)?["navigationEndpoint"]);
             var text = string.Concat(seg.Select(r => (string?)r?["text"]));
-            if (kind == "MUSIC_PAGE_TYPE_ARTIST" || (artist.Length == 0 && kind == null && !Regex.IsMatch(text, @"^\d{4}$|views|plays")))
+            if (kind == "MUSIC_PAGE_TYPE_ARTIST" || (artist.Length == 0 && kind == null && !Regex.IsMatch(text, @"^\d{4}$|\b(views?|plays?|likes?)$")))
             {
                 if (artist.Length > 0) continue;
                 artist = text;
@@ -562,6 +581,7 @@ public sealed partial class YouTubeMusicService
         var title = Text(cols[0]?["musicResponsiveListItemFlexColumnRenderer"]?["text"]);
         string? foundArtist = null, foundArtistId = null, foundAlbum = null, foundAlbumId = null;
         TimeSpan? duration = null;
+        var plays = "";
         var loose = new List<string>();
         for (var c = 1; c < cols.Count; c++)
         {
@@ -584,7 +604,8 @@ public sealed partial class YouTubeMusicService
                     foundAlbumId = seg.Select(r => BrowseIdOf(r?["navigationEndpoint"])).FirstOrDefault(x => x != null);
                 }
                 else if (ParseDuration(text) is { } d) duration = d;
-                else if (text is "Song" or "Video" or "Episode" || Regex.IsMatch(text, @"\b(plays|views|play|view)$") || Regex.IsMatch(text, @"^\d{4}$")) { }
+                else if (text.EndsWith(" plays", StringComparison.Ordinal)) plays = text;
+                else if (text is "Song" or "Video" or "Episode" || Regex.IsMatch(text, @"\b(likes?|plays|views|play|view)$") || Regex.IsMatch(text, @"^\d{4}$")) { }
                 else if (c == 1) loose.Add(text);
             }
         }
@@ -600,6 +621,7 @@ public sealed partial class YouTubeMusicService
             AlbumId = foundAlbumId ?? (foundAlbum == null ? albumId : null),
             Duration = duration ?? TimeSpan.Zero,
             IsExplicit = n["badges"]?.ToJsonString().Contains("MUSIC_EXPLICIT_BADGE") == true,
+            Plays = plays,
             ImageUrl = Image(n["thumbnail"], 300) ?? cover,
             YouTubeId = videoId,
         };
@@ -660,6 +682,23 @@ public sealed partial class YouTubeMusicService
         }
         return url;
     }
+
+    /// <summary>A picture that's much wider than it's high, at about the size of a window; null if there's none.</summary>
+    private static string? Wide(JsonNode? node)
+    {
+        var wide = FindAll(node, "thumbnails").FirstOrDefault()?.AsArray().OfType<JsonNode>()
+            .Where(t => (double?)t["width"] is { } w && (double?)t["height"] is { } h && h > 0 && w / h >= 1.7).OrderBy(t => (double?)t["width"]).ToList();
+        return (string?)(wide?.FirstOrDefault(t => (double?)t["width"] >= 1400) ?? wide?.LastOrDefault())?["url"];
+    }
+
+    /// <summary>"13.6B", like the other numbers there.</summary>
+    private static string Short(long n) => n switch
+    {
+        >= 1_000_000_000 => $"{n / 1e9:0.#}B",
+        >= 1_000_000 => $"{n / 1e6:0.#}M",
+        >= 10_000 => $"{n / 1e3:0.#}K",
+        _ => $"{n:N0}",
+    };
 
     private static TimeSpan? ParseDuration(string text)
     {
